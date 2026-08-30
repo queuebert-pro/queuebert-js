@@ -53,7 +53,7 @@
       "checkAllBranchesWhen": ["main"]
     },
     "version": {
-      "preVersionCommand": "npm run build",
+      "preVersionCommand": "corepack pnpm build",
       "updateDependents": "always"
     },
     "changelog": {

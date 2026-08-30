@@ -10,13 +10,13 @@ auto-instrumentation.
 ## Installation
 
 ```sh
-npm install @queuebert/otel @opentelemetry/api
+pnpm add @queuebert/otel @opentelemetry/api
 ```
 
 Install the Nest peers when using the Nest integration:
 
 ```sh
-npm install @queuebert/otel @queuebert/nest @nestjs/bullmq @nestjs/common @nestjs/core bullmq @opentelemetry/api
+pnpm add @queuebert/otel @queuebert/nest @nestjs/bullmq @nestjs/common @nestjs/core bullmq @opentelemetry/api
 ```
 
 Configure your OpenTelemetry SDK before importing application code, then pass
