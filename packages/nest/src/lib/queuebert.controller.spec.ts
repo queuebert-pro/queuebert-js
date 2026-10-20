@@ -215,6 +215,39 @@ describe('QueuebertController', () => {
   });
 
   describe('pauseAll', () => {
+    it('accepts a trimmed reason for all queues and individual queues', async () => {
+      await controller.pauseAll({ reason: '  Deploy  ' });
+      expect(queuebertService.pauseQueues).toHaveBeenLastCalledWith(
+        expect.any(Array),
+        'Deploy',
+      );
+      await controller.pauseQueue('test-queue', { reason: '  Maintenance  ' });
+      expect(queuebertService.pauseQueue).toHaveBeenLastCalledWith(
+        mockQueue,
+        'Maintenance',
+        'test-queue',
+      );
+    });
+
+    it.each([
+      null,
+      [],
+      'note',
+      { reason: 42 },
+      { reason: null },
+      { reason: 'x'.repeat(201) },
+      { until: 'tomorrow' },
+    ])('rejects invalid pause input before any mutation: %p', async (body) => {
+      await expect(controller.pauseAll(body)).rejects.toMatchObject({
+        status: 400,
+      });
+      await expect(
+        controller.pauseQueue('test-queue', body),
+      ).rejects.toMatchObject({ status: 400 });
+      expect(queuebertService.pauseQueues).not.toHaveBeenCalled();
+      expect(queuebertService.pauseQueue).not.toHaveBeenCalled();
+    });
+
     it('should pause all queues when endpoint is enabled', async () => {
       const expectedResult = { status: 'paused', timestamp: '' };
       (queuebertService.pauseQueues as jest.Mock).mockResolvedValue(
@@ -224,9 +257,10 @@ describe('QueuebertController', () => {
       const result = await controller.pauseAll();
 
       expect(queuebertService.isEndpointEnabled).toHaveBeenCalledWith('pause');
-      expect(queuebertService.pauseQueues).toHaveBeenCalledWith([
-        { queue: mockQueue, statsKey: 'test-queue' },
-      ]);
+      expect(queuebertService.pauseQueues).toHaveBeenCalledWith(
+        [{ queue: mockQueue, statsKey: 'test-queue' }],
+        undefined,
+      );
       expect(result).toEqual(expectedResult);
     });
 
@@ -339,7 +373,7 @@ describe('QueuebertController', () => {
       expect(queuebertService.isEndpointEnabled).toHaveBeenCalledWith('pause');
       expect(queuebertService.pauseQueue).toHaveBeenCalledWith(
         mockQueue,
-        'manual-pause',
+        undefined,
         'test-queue',
       );
       expect(result).toEqual(expectedResult);

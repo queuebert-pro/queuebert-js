@@ -429,13 +429,6 @@ describe('QueuebertService', () => {
     });
   });
 
-  describe('Redis key generation', () => {
-    it('should generate correct pause reason key', () => {
-      const key = (service as any).getPauseReasonKey('my-queue');
-      expect(key).toBe('bull:my-queue:pause-reason');
-    });
-  });
-
   describe('Redis instance mapping', () => {
     it('should use default instance ID for single Redis setup', async () => {
       const svc = await createService();

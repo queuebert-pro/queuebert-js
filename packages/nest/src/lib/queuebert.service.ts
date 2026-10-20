@@ -4,6 +4,13 @@ import type { Queue } from 'bullmq';
 
 import type { QueuebertIntegrationRegistry } from './integration-registry';
 import {
+  clearQueuePause,
+  normalizePauseReason,
+  readQueuePause,
+  readWorkerPauses,
+  writeQueuePause,
+} from './pause';
+import {
   QUEUEBERT_OPTIONS,
   QUEUEBERT_INTEGRATION_REGISTRY,
   READONLY_OPTIONAL_ENDPOINTS,
@@ -160,17 +167,14 @@ export class QueuebertService implements OnModuleDestroy {
         this.enabledEndpoints.has('pause') &&
         this.enabledEndpoints.has('resume'),
       canClean: this.enabledEndpoints.has('clean'),
+      canPauseWithReason:
+        this.enabledEndpoints.has('pause') &&
+        this.enabledEndpoints.has('resume'),
+      canPauseUntil: false,
       canDrain: this.enabledEndpoints.has('drain'),
       canMigrate: migrationsEnabled,
       canMigrateCache: migrationsEnabled,
     };
-  }
-
-  /**
-   * Get the Redis key for storing pause reason
-   */
-  private getPauseReasonKey(queueName: string): string {
-    return `bull:${queueName}:pause-reason`;
   }
 
   /**
@@ -600,6 +604,11 @@ export class QueuebertService implements OnModuleDestroy {
 
     const processorStats = processor?.getProcessorStats();
 
+    const [pause, workerPauses] = await Promise.all([
+      paused ? readQueuePause(queue) : undefined,
+      readWorkerPauses(queue),
+    ]);
+
     // Counter-based rate calculation is kept in process so a read-only stats
     // request never writes operational metadata into the application's Redis.
     const backlog = counts.waiting + counts.active;
@@ -660,6 +669,8 @@ export class QueuebertService implements OnModuleDestroy {
     return {
       name: statsKey ?? queue.name,
       paused,
+      ...(pause && { pause }),
+      ...(workerPauses.length > 0 && { workerPauses }),
       counts,
       jobMetrics: {
         duration: {
@@ -1034,13 +1045,12 @@ export class QueuebertService implements OnModuleDestroy {
    */
   async pauseQueue(
     queue: Queue,
-    reason = 'manual-pause',
+    reason?: string,
     statsKey?: string,
   ): Promise<StatusResult> {
+    reason = normalizePauseReason(reason);
     await queue.pause();
-
-    const client = await queue.client;
-    await client.set(this.getPauseReasonKey(queue.name), reason);
+    await writeQueuePause(queue, reason, 'api');
 
     const displayName = statsKey ?? queue.name;
     this.logger.warn(`Queue ${displayName} paused (reason: ${reason})`);
@@ -1061,8 +1071,7 @@ export class QueuebertService implements OnModuleDestroy {
   async resumeQueue(queue: Queue, statsKey?: string): Promise<StatusResult> {
     await queue.resume();
 
-    const client = await queue.client;
-    await client.del(this.getPauseReasonKey(queue.name));
+    await clearQueuePause(queue);
 
     const displayName = statsKey ?? queue.name;
     this.logger.log(`Queue ${displayName} resumed (pause reason cleared)`);
@@ -1081,15 +1090,13 @@ export class QueuebertService implements OnModuleDestroy {
    */
   async pauseQueues(
     queuesWithKeys: Array<{ queue: Queue; statsKey: string }>,
-    reason = 'manual-pause',
+    reason?: string,
   ): Promise<StatusResult> {
+    reason = normalizePauseReason(reason);
     await Promise.all(queuesWithKeys.map(({ queue }) => queue.pause()));
 
     await Promise.all(
-      queuesWithKeys.map(async ({ queue }) => {
-        const client = await queue.client;
-        return client.set(this.getPauseReasonKey(queue.name), reason);
-      }),
+      queuesWithKeys.map(({ queue }) => writeQueuePause(queue, reason, 'api')),
     );
 
     const queueNames = queuesWithKeys.map(({ statsKey }) => statsKey);
@@ -1115,10 +1122,7 @@ export class QueuebertService implements OnModuleDestroy {
     await Promise.all(queuesWithKeys.map(({ queue }) => queue.resume()));
 
     await Promise.all(
-      queuesWithKeys.map(async ({ queue }) => {
-        const client = await queue.client;
-        return client.del(this.getPauseReasonKey(queue.name));
-      }),
+      queuesWithKeys.map(({ queue }) => clearQueuePause(queue)),
     );
 
     const queueNames = queuesWithKeys.map(({ statsKey }) => statsKey);

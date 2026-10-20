@@ -1,5 +1,6 @@
 import {
   Controller,
+  Body,
   Get,
   Post,
   Query,
@@ -12,6 +13,7 @@ import type { Type } from '@nestjs/common';
 import * as BullMQ from 'bullmq';
 
 import { QueuebertService } from './queuebert.service';
+import { normalizePauseReason } from './pause';
 import {
   QUEUEBERT_OPTIONS,
   QUEUEBERT_QUEUES,
@@ -34,6 +36,25 @@ const VALID_MIGRATION_STATES: MigrationJobState[] = [
 const MAX_MIGRATION_LIMIT = 100_000;
 const MAX_MIGRATION_BATCH_SIZE = 5_000;
 const MAX_MIGRATION_DELAY_MS = 60_000;
+
+function pauseReason(body: unknown): string | undefined {
+  if (body === undefined) return undefined;
+  if (!body || typeof body !== 'object' || Array.isArray(body))
+    throw new HttpException(
+      'Pause body must be a JSON object.',
+      HttpStatus.BAD_REQUEST,
+    );
+  if (Object.keys(body).some((key) => key !== 'reason'))
+    throw new HttpException(
+      'Only reason is supported; automatic resume is not available.',
+      HttpStatus.BAD_REQUEST,
+    );
+  try {
+    return normalizePauseReason((body as { reason?: string }).reason);
+  } catch (error) {
+    throw new HttpException((error as Error).message, HttpStatus.BAD_REQUEST);
+  }
+}
 
 function parsePositiveInteger(
   value: string | undefined,
@@ -107,10 +128,10 @@ function parseMigrationStates(
  */
 export interface IQueuebertController {
   getAllStats(): Promise<unknown>;
-  pauseAll(): Promise<unknown>;
+  pauseAll(body?: unknown): Promise<unknown>;
   resumeAll(): Promise<unknown>;
   getQueueStats(queueName: string): Promise<unknown>;
-  pauseQueue(queueName: string): Promise<unknown>;
+  pauseQueue(queueName: string, body?: unknown): Promise<unknown>;
   resumeQueue(queueName: string): Promise<unknown>;
   cleanQueue(
     queueName: string,
@@ -251,7 +272,7 @@ export function createQueuebertController(
      * Pause all configured queues
      */
     @Post('pause')
-    async pauseAll() {
+    async pauseAll(@Body() body?: unknown) {
       this.requireEndpoint('pause');
       const queuesWithKeys = Array.from(this.queues.entries()).map(
         ([statsKey, { queue }]) => ({
@@ -259,7 +280,10 @@ export function createQueuebertController(
           statsKey,
         }),
       );
-      return this._queuebertService.pauseQueues(queuesWithKeys);
+      return this._queuebertService.pauseQueues(
+        queuesWithKeys,
+        pauseReason(body),
+      );
     }
 
     /**
@@ -313,12 +337,15 @@ export function createQueuebertController(
      * Pause a specific queue
      */
     @Post(':queueName/pause')
-    async pauseQueue(@Param('queueName') queueName: string) {
+    async pauseQueue(
+      @Param('queueName') queueName: string,
+      @Body() body?: unknown,
+    ) {
       this.requireEndpoint('pause');
       const { queue } = this.getQueueByName(queueName);
       return this._queuebertService.pauseQueue(
         queue,
-        'manual-pause',
+        pauseReason(body),
         queueName,
       );
     }

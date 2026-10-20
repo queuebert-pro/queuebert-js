@@ -7,6 +7,30 @@ Use this package when your NestJS app already owns BullMQ queues and you want a
 Queuebert client to read stats, inspect queue health, pause/resume queues, clean
 old jobs, drain waiting jobs, or run queue/cache migrations.
 
+## Pause notes
+
+When pause/resume endpoints are enabled, stats advertise
+`capabilities.canPauseWithReason: true`. Both `POST /pause` and
+`POST /:queueName/pause` accept an optional JSON body:
+
+```json
+{ "reason": "Deploying API v2.3; waiting for health checks" }
+```
+
+Reasons are trimmed and limited to 200 JavaScript string characters. A bare
+POST still works. Reposting a pause updates (or, with no reason, clears) the
+note without resuming the queue. Stats include `pause: { reason?, pausedAt,
+source }` only while the queue is paused. Resume removes both metadata and the
+legacy plain-text reason. Keys use the BullMQ queue's configured prefix and
+Redis connection, rather than assuming `bull:`. Existing plain-text reasons
+are readable, but have no invented timestamp.
+
+Direct callers can use `queuebertService.pauseQueue(queue, reason)` or
+`pauseQueues(queuesWithKeys, reason)`. These methods validate before pausing.
+Notes describe operational state; do not put secrets or personal data in them.
+Automatic resume is not implemented: `canPauseUntil` is false and a request
+containing `until` is rejected instead of silently ignored.
+
 ## Installation
 
 ```sh

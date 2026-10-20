@@ -263,6 +263,8 @@ export interface SingleQueueStats {
   /** Redis instance ID this queue belongs to */
   redis: string;
   paused: boolean;
+  pause?: import('./pause').QueuePauseInfo;
+  workerPauses?: import('./pause').WorkerPauseInfo[];
   counts: QueueCounts;
   jobMetrics: QueueJobMetrics;
   throughput: ThroughputStats;
@@ -363,6 +365,10 @@ export interface QueuebertCapabilities {
   endpoints: QueuebertEndpoint[];
   /** Whether pause/resume operations are available */
   canPause: boolean;
+  /** Pause endpoints accept and persist a reason. */
+  canPauseWithReason?: boolean;
+  /** Scheduled automatic resumption is not currently supported. */
+  canPauseUntil?: boolean;
   /** Whether clean operation is available */
   canClean: boolean;
   /** Whether drain operation is available */

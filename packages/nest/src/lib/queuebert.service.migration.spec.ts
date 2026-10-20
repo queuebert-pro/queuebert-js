@@ -72,6 +72,7 @@ describe('QueuebertService migration and cache behavior', () => {
           ].join('\r\n'),
         ),
       get: jest.fn().mockResolvedValue(null),
+      hgetall: jest.fn().mockResolvedValue({}),
       set: jest.fn().mockResolvedValue('OK'),
       del: jest.fn().mockResolvedValue(1),
       eval: jest.fn().mockResolvedValue(1),
@@ -79,6 +80,7 @@ describe('QueuebertService migration and cache behavior', () => {
 
     return {
       name,
+      toKey: (suffix: string) => `bull:${name}:${suffix}`,
       client: Promise.resolve(redis),
       getWaitingCount: jest.fn().mockResolvedValue(2),
       getActiveCount: jest
