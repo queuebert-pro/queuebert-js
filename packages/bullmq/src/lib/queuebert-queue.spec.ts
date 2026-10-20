@@ -5,6 +5,12 @@ import { QueuebertQueue } from './queuebert-queue';
 // Mock bullmq Queue
 jest.mock('bullmq', () => {
   const mockQueue = {
+    toKey: (suffix: string) => `custom:test-queue:${suffix}`,
+    client: Promise.resolve({
+      get: jest.fn().mockResolvedValue(null),
+      set: jest.fn(),
+      del: jest.fn(),
+    }),
     add: jest.fn().mockResolvedValue({ id: 'job-1' }),
     addBulk: jest.fn().mockResolvedValue([{ id: 'job-1' }, { id: 'job-2' }]),
     getJob: jest
@@ -424,6 +430,29 @@ describe('QueuebertQueue', () => {
   });
 
   describe('pause', () => {
+    it('persists a queue note using its actual Redis namespace', async () => {
+      await queue.pause('  Maintenance  ');
+      const client = await mockBullMQQueue.client;
+      expect(client.set).toHaveBeenCalledWith(
+        'custom:test-queue:pause-reason',
+        'Maintenance',
+      );
+      expect(client.set).toHaveBeenCalledWith(
+        'custom:test-queue:queuebert:pause',
+        expect.stringContaining('"source":"queue"'),
+      );
+      await queue.resume();
+      expect(client.del).toHaveBeenCalledWith(
+        'custom:test-queue:queuebert:pause',
+      );
+      expect(client.del).toHaveBeenCalledWith('custom:test-queue:pause-reason');
+    });
+
+    it('validates before pausing', async () => {
+      await expect(queue.pause('x'.repeat(201))).rejects.toThrow();
+      expect(mockBullMQQueue.pause).not.toHaveBeenCalled();
+    });
+
     it('should pause the queue', async () => {
       await queue.pause();
 

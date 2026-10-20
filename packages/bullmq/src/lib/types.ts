@@ -113,6 +113,8 @@ export interface QueuebertWorkerStats {
   lastJobTime: string | null;
   /** Whether the worker is paused */
   isPaused: boolean;
+  /** This worker's own pause, not a queue-wide pause. */
+  pause?: import('@queuebert/nest').WorkerPauseInfo;
   /** Whether the worker is running */
   isRunning: boolean;
 }
@@ -243,7 +245,7 @@ export interface QueuebertWorkerInterface {
   getStats(): QueuebertWorkerStats;
   on(event: JobLifecycleEvent, listener: JobLifecycleListener): void;
   off(event: JobLifecycleEvent, listener: JobLifecycleListener): void;
-  pause(doNotWaitActive?: boolean): Promise<void>;
+  pause(doNotWaitActive?: boolean, reason?: string): Promise<void>;
   resume(): Promise<void>;
   close(force?: boolean): Promise<void>;
 }
@@ -262,7 +264,8 @@ export interface QueuebertQueueInterface<T = unknown> {
   ): Promise<JobDispatchResult<T>>;
   addBulk(jobs: JobDefinition<T>[]): Promise<BulkDispatchResult<T>>;
   getJob(jobId: string): Promise<Job<T> | undefined>;
-  pause(): Promise<void>;
+  pause(reason?: string): Promise<void>;
+  getPauseInfo(): Promise<import('@queuebert/nest').QueuePauseInfo | undefined>;
   resume(): Promise<void>;
   close(): Promise<void>;
 }

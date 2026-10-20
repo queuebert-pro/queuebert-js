@@ -215,10 +215,11 @@ export class QueuebertBullMQService implements OnModuleDestroy, OnModuleInit {
   async pauseWorker(
     queueName: string,
     doNotWaitActive?: boolean,
+    reason?: string,
   ): Promise<void> {
     const worker = this.workers.get(queueName);
     if (worker) {
-      await worker.pause(doNotWaitActive);
+      await worker.pause(doNotWaitActive, reason);
     }
   }
 

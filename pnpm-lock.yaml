@@ -141,15 +141,16 @@ importers:
       '@nestjs/core':
         specifier: '>=11.0.0 <12.0.0'
         version: 11.1.19(@nestjs/common@11.1.19(reflect-metadata@0.1.14)(rxjs@7.8.2)(supports-color@8.1.1))(@nestjs/platform-express@11.1.28)(reflect-metadata@0.1.14)(rxjs@7.8.2)
-      '@queuebert/nest':
-        specifier: '>=0.0.1 <0.1.0'
-        version: 0.0.1(@nestjs/bullmq@11.0.4(@nestjs/common@11.1.19(reflect-metadata@0.1.14)(rxjs@7.8.2)(supports-color@8.1.1))(@nestjs/core@11.1.19)(bullmq@5.76.4(supports-color@8.1.1)))(@nestjs/common@11.1.19(reflect-metadata@0.1.14)(rxjs@7.8.2)(supports-color@8.1.1))(@nestjs/core@11.1.19)(bullmq@5.76.4(supports-color@8.1.1))(ioredis@5.10.1(supports-color@8.1.1))
       bullmq:
         specifier: '>=5.0.0 <6.0.0'
         version: 5.76.4(supports-color@8.1.1)
       tslib:
         specifier: ^2.3.0
         version: 2.8.1
+    devDependencies:
+      '@queuebert/nest':
+        specifier: workspace:*
+        version: link:../nest
 
   packages/nest:
     dependencies:

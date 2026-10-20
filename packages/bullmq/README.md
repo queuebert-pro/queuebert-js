@@ -6,6 +6,29 @@ This package provides wrappers and base classes for collecting Queuebert stats
 from BullMQ queues and workers without putting the integration inside
 `@queuebert/nest`.
 
+## Pause notes
+
+```ts
+await queue.pause('Deploying API v2.3'); // queue-wide
+const note = await queue.getPauseInfo();
+await queue.resume(); // clears the queue note
+
+await worker.pause(false, 'Inspecting an active job'); // only this worker
+await service.pauseWorker('emails', false, 'Waiting for credentials');
+await worker.resume(); // clears only this worker's note
+```
+
+Notes are optional, trimmed, and limited to 200 characters. Existing boolean
+`worker.pause(doNotWaitActive)` calls still work. Queue notes use the same
+Redis schema as `@queuebert/nest`. Worker notes are keyed by BullMQ worker ID,
+renewed every 30 seconds, expire from reporting after 90 seconds without a
+heartbeat, and are removed on resume/close. Monitoring stats expose them as
+`workerPauses[]`, separately from `paused` and `pause` (queue-wide state).
+Pausing one worker never changes the queue-wide paused flag. Worker notes
+describe a live worker pause, not a persistent instruction to pause a restarted
+worker. Calls made directly on the underlying BullMQ objects bypass this note
+lifecycle. Do not include secrets in operational notes.
+
 ## Installation
 
 ```sh
