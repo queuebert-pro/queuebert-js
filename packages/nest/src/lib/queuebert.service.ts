@@ -798,7 +798,8 @@ export class QueuebertService implements OnModuleInit, OnModuleDestroy {
     // Check if processor provides pre-calculated performance (from queuebert-bullmq or queuebert-otel)
     // This avoids duplicate calculations and uses the more accurate data from the integration package
     const providedPerformance = processorStats?.custom?.['performance'] as
-      PerformanceMetrics | undefined;
+      | PerformanceMetrics
+      | undefined;
 
     let performance: PerformanceMetrics;
     if (

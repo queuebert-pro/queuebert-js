@@ -418,10 +418,12 @@ describe('job inspection', () => {
     });
 
     it('runs a configured jobRedaction hook over what remains', async () => {
-      const jobRedaction = jest.fn((info: JobInfo): JobInfo => ({
-        ...info,
-        failedReason: '[scrubbed]',
-      }));
+      const jobRedaction = jest.fn(
+        (info: JobInfo): JobInfo => ({
+          ...info,
+          failedReason: '[scrubbed]',
+        }),
+      );
       const controller = await createController({
         endpoints: ['jobs'],
         jobRedaction,
