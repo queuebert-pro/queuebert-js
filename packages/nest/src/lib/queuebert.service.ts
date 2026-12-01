@@ -1,6 +1,13 @@
-import { Injectable, Inject, Logger, OnModuleDestroy } from '@nestjs/common';
+import {
+  Injectable,
+  Inject,
+  Logger,
+  OnModuleDestroy,
+  OnModuleInit,
+  Optional,
+} from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
-import type { Queue } from 'bullmq';
+import type { Job, Queue } from 'bullmq';
 
 import type { QueuebertIntegrationRegistry } from './integration-registry';
 import {
@@ -10,10 +17,14 @@ import {
   readWorkerPauses,
   writeQueuePause,
 } from './pause';
+import { isPauseExpired } from './pause-note';
+import { isPresenceRedis, readWorkerPresence } from './worker-presence';
 import {
   QUEUEBERT_OPTIONS,
+  QUEUEBERT_QUEUES,
   QUEUEBERT_INTEGRATION_REGISTRY,
   READONLY_OPTIONAL_ENDPOINTS,
+  RETRYABLE_JOB_STATES,
   DEFAULT_REDIS_INSTANCE_ID,
   DEFAULT_REDIS_INSTANCE_LABEL,
 } from './types';
@@ -24,6 +35,10 @@ import type {
   PerformanceMetrics,
   QueueCounts,
   SingleQueueStats,
+  QueueLastFailure,
+  QueueWorkersStats,
+  PauseOptions,
+  QueuePauseInfo,
   MultiQueueStats,
   CleanResult,
   DrainResult,
@@ -39,6 +54,17 @@ import type {
   MigrationResult,
   MigrationJobInfo,
   MigrationJobState,
+  JobInfo,
+  JobListResult,
+  JobDetailResult,
+  ListJobsOptions,
+  InspectableJobState,
+  RetryableJobState,
+  JobControlOutcome,
+  JobRetryResult,
+  JobRemoveResult,
+  JobBulkRetryResult,
+  JobRetryFailure,
   MigrationStatus,
   MigrationStartResponse,
   MigrationCancelResponse,
@@ -78,10 +104,12 @@ interface MigrationQueueGuard {
 class MigrationRollbackError extends Error {}
 
 const MIGRATION_LOCK_TTL_MS = 5 * 60 * 1000;
+/** How often timed pauses are checked for expiry. */
+const PAUSE_AUTO_RESUME_INTERVAL_MS = 30 * 1000;
 const MAX_MIGRATION_ERRORS = 100;
 
 @Injectable()
-export class QueuebertService implements OnModuleDestroy {
+export class QueuebertService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(QueuebertService.name);
   private readonly enabledEndpoints: Set<QueuebertEndpoint>;
 
@@ -96,6 +124,14 @@ export class QueuebertService implements OnModuleDestroy {
     @Inject(QUEUEBERT_OPTIONS) private readonly options: QueuebertModuleOptions,
     @Inject(QUEUEBERT_INTEGRATION_REGISTRY)
     private readonly integrationRegistry: QueuebertIntegrationRegistry,
+    /**
+     * The configured queues, for the auto-resume ticker. Optional so the
+     * service still constructs on its own, in which case timed pauses are
+     * stored but not honoured and `canPauseUntil` says so.
+     */
+    @Optional()
+    @Inject(QUEUEBERT_QUEUES)
+    private readonly getQueues?: () => Map<string, { queue: Queue }>,
   ) {
     // Build set of enabled endpoints (stats is always enabled).
     // Default to read-only behavior; destructive controls must be opted in.
@@ -110,8 +146,16 @@ export class QueuebertService implements OnModuleDestroy {
     }
   }
 
+  onModuleInit(): void {
+    this.startAutoResume();
+  }
+
   async onModuleDestroy(): Promise<void> {
     this.isShuttingDown = true;
+    if (this.autoResumeTimer) {
+      clearInterval(this.autoResumeTimer);
+      this.autoResumeTimer = null;
+    }
     const runPromises: Promise<void>[] = [];
 
     for (const migration of this.activeMigrations.values()) {
@@ -147,6 +191,20 @@ export class QueuebertService implements OnModuleDestroy {
   }
 
   /**
+   * Whether raw job payloads may leave the API.
+   *
+   * `includeJobDataInMigrationPreview` is the deprecated alias; the newer
+   * `includeJobData` wins when both are set.
+   */
+  private get includeJobData(): boolean {
+    return (
+      this.options.includeJobData ??
+      this.options.includeJobDataInMigrationPreview ??
+      false
+    );
+  }
+
+  /**
    * Get the list of enabled endpoints
    */
   getEnabledEndpoints(): QueuebertEndpoint[] {
@@ -166,15 +224,111 @@ export class QueuebertService implements OnModuleDestroy {
       canPause:
         this.enabledEndpoints.has('pause') &&
         this.enabledEndpoints.has('resume'),
+      canPauseWithReason: this.enabledEndpoints.has('pause'),
+      canPauseUntil: this.enabledEndpoints.has('pause') && !!this.getQueues,
       canClean: this.enabledEndpoints.has('clean'),
-      canPauseWithReason:
-        this.enabledEndpoints.has('pause') &&
-        this.enabledEndpoints.has('resume'),
-      canPauseUntil: false,
       canDrain: this.enabledEndpoints.has('drain'),
+      canInspectJobs: this.enabledEndpoints.has('jobs'),
+      canInspectJobData:
+        this.enabledEndpoints.has('jobs') && this.includeJobData,
+      canRetryJobs: this.enabledEndpoints.has('retry'),
+      canRemoveJobs: this.enabledEndpoints.has('remove'),
       canMigrate: migrationsEnabled,
       canMigrateCache: migrationsEnabled,
     };
+  }
+
+  /**
+   * The note stored for a paused queue, or undefined when there is none or
+   * it cannot be read. Never fails a stats request.
+   */
+  async getPauseInfo(queue: Queue): Promise<QueuePauseInfo | undefined> {
+    try {
+      return await readQueuePause(queue);
+    } catch (error) {
+      this.logger.warn(
+        `Failed to read pause note for queue ${queue.name}: ${error}`,
+      );
+      return undefined;
+    }
+  }
+
+  /**
+   * Store a pause note for a queue. A queue that was already paused keeps its
+   * original `pausedAt`, so re-posting a pause only changes the note.
+   */
+  private writePauseNote(
+    queue: Queue,
+    options: PauseOptions,
+    wasPaused: boolean,
+  ): Promise<QueuePauseInfo> {
+    return writeQueuePause(queue, options.reason, options.source ?? 'api', {
+      until: options.until,
+      preservePausedAt: wasPaused,
+    });
+  }
+
+  private static describePause(info: QueuePauseInfo): string {
+    const parts = [info.reason ? `reason: ${info.reason}` : 'no reason'];
+    if (info.until) parts.push(`until ${info.until}`);
+    return parts.join(', ');
+  }
+
+  // ---------------------------------------------------------------------------
+  // Auto-resume for timed pauses
+  // ---------------------------------------------------------------------------
+
+  private autoResumeTimer: NodeJS.Timeout | null = null;
+  private autoResumeInProgress = false;
+
+  /**
+   * Start the ticker that resumes queues whose pause `until` has passed.
+   * Runs only when the pause endpoint is on and the queues are known.
+   */
+  private startAutoResume(): void {
+    if (this.autoResumeTimer) return;
+    if (!this.enabledEndpoints.has('pause') || !this.getQueues) return;
+
+    this.autoResumeTimer = setInterval(() => {
+      void this.resumeExpiredPauses();
+    }, PAUSE_AUTO_RESUME_INTERVAL_MS);
+    this.autoResumeTimer.unref?.();
+  }
+
+  /**
+   * One pass of the ticker. Exposed for tests and for callers that want to
+   * run it on their own schedule.
+   */
+  async resumeExpiredPauses(now: number = Date.now()): Promise<string[]> {
+    if (this.autoResumeInProgress || this.isShuttingDown || !this.getQueues) {
+      return [];
+    }
+    this.autoResumeInProgress = true;
+    const resumed: string[] = [];
+
+    try {
+      for (const [statsKey, { queue }] of this.getQueues()) {
+        try {
+          if (!(await queue.isPaused())) continue;
+          const info = await this.getPauseInfo(queue);
+          if (!isPauseExpired(info, now)) continue;
+
+          await this.resumeQueue(queue, statsKey);
+          this.logger.log(
+            `Queue ${statsKey} resumed automatically (pause was until ${info?.until})`,
+          );
+          resumed.push(statsKey);
+        } catch (error) {
+          this.logger.warn(
+            `Failed to check timed pause for queue ${statsKey}: ${error}`,
+          );
+        }
+      }
+    } finally {
+      this.autoResumeInProgress = false;
+    }
+
+    return resumed;
   }
 
   /**
@@ -597,17 +751,20 @@ export class QueuebertService implements OnModuleDestroy {
     processor?: QueuebertProcessor,
     statsKey?: string,
   ): Promise<Omit<SingleQueueStats, 'redis'>> {
-    const [counts, paused] = await Promise.all([
+    const [counts, paused, workers, workerPauses] = await Promise.all([
       this.getQueueCounts(queue),
       queue.isPaused(),
+      this.getWorkerPresence(queue),
+      readWorkerPauses(queue).catch((error) => {
+        this.logger.warn(
+          `Failed to read worker pauses for queue ${queue.name}: ${error}`,
+        );
+        return [];
+      }),
     ]);
+    const pause = paused ? await this.getPauseInfo(queue) : undefined;
 
     const processorStats = processor?.getProcessorStats();
-
-    const [pause, workerPauses] = await Promise.all([
-      paused ? readQueuePause(queue) : undefined,
-      readWorkerPauses(queue),
-    ]);
 
     // Counter-based rate calculation is kept in process so a read-only stats
     // request never writes operational metadata into the application's Redis.
@@ -666,6 +823,8 @@ export class QueuebertService implements OnModuleDestroy {
       processorStats?.jobsByType,
     );
 
+    const lastFailure = await this.getLastFailure(queue, counts);
+
     return {
       name: statsKey ?? queue.name,
       paused,
@@ -700,8 +859,77 @@ export class QueuebertService implements OnModuleDestroy {
         jobsInWindow: processorStats?.throughput.jobsInWindow ?? 0,
       },
       jobTypes,
+      ...(lastFailure !== undefined ? { lastFailure } : {}),
+      ...(workers ? { workers } : {}),
       custom: processorStats?.custom,
     };
+  }
+
+  /**
+   * Worker presence for a queue, or undefined when nothing Queuebert-aware
+   * has ever served it, so the field is omitted rather than reported as zero.
+   *
+   * Two small reads per queue on the queue's own connection; any failure
+   * leaves stats without the field rather than failing the request.
+   */
+  private async getWorkerPresence(
+    queue: Queue,
+  ): Promise<QueueWorkersStats | undefined> {
+    try {
+      const client = await queue.client;
+      if (!isPresenceRedis(client)) return undefined;
+      return await readWorkerPresence(client, queue.name, {
+        prefix: queue.opts?.prefix,
+      });
+    } catch (error) {
+      this.logger.warn(
+        `Failed to read worker presence for queue ${queue.name}: ${error}`,
+      );
+      return undefined;
+    }
+  }
+
+  /**
+   * Read the newest failure for a queue, for the stats response.
+   *
+   * Returns undefined when the caller should not see it at all, and null when
+   * the queue simply has no failures.
+   *
+   * Two things keep this cheap: it is skipped entirely unless the 'jobs'
+   * endpoint is enabled, and skipped again when the failed count is already
+   * zero, so a healthy queue costs nothing. `getFailed(0, 0)` reads the newest
+   * entry because BullMQ returns the failed set newest-first.
+   */
+  private async getLastFailure(
+    queue: Queue,
+    counts: QueueCounts,
+  ): Promise<QueueLastFailure | null | undefined> {
+    if (!this.enabledEndpoints.has('jobs')) return undefined;
+    if (counts.failed === 0) return null;
+
+    try {
+      const [job] = await queue.getFailed(0, 0);
+      if (!job) return null;
+
+      // Run the same privacy path as the inspection endpoints so a configured
+      // jobRedaction hook applies here too.
+      const info = this.applyJobPrivacy(this.toJobInfo(job, 'failed'));
+
+      return {
+        jobId: info.id,
+        name: info.name,
+        ...(info.failedReason ? { failedReason: info.failedReason } : {}),
+        ...(info.finishedOn !== undefined
+          ? { finishedOn: info.finishedOn }
+          : {}),
+      };
+    } catch (error) {
+      // Stats must not fail because of this; the caller still gets counts.
+      this.logger.warn(
+        `Failed to read last failure for queue ${queue.name}: ${error}`,
+      );
+      return null;
+    }
   }
 
   /**
@@ -1038,26 +1266,44 @@ export class QueuebertService implements OnModuleDestroy {
   }
 
   /**
-   * Pause a queue
+   * Pause a queue and store a note about it.
+   *
+   * Pausing a queue that is already paused only updates the note and keeps
+   * the original `pausedAt`, which is how a client attaches a reason after
+   * the pause itself has happened.
+   *
    * @param queue The BullMQ queue to pause
-   * @param reason Optional pause reason
+   * @param options The reason, auto-resume time and source; a bare string is
+   *   accepted as the reason for older callers
    * @param statsKey Optional statsKey to use in response (defaults to queue.name)
    */
   async pauseQueue(
     queue: Queue,
-    reason?: string,
+    options: PauseOptions | string = {},
     statsKey?: string,
   ): Promise<StatusResult> {
-    reason = normalizePauseReason(reason);
-    await queue.pause();
-    await writeQueuePause(queue, reason, 'api');
+    const resolved =
+      typeof options === 'string' ? { reason: options } : options;
+    const reason = normalizePauseReason(resolved.reason);
+
+    const wasPaused = await queue.isPaused();
+    if (!wasPaused) await queue.pause();
+
+    const info = await this.writePauseNote(
+      queue,
+      { ...resolved, reason },
+      wasPaused,
+    );
 
     const displayName = statsKey ?? queue.name;
-    this.logger.warn(`Queue ${displayName} paused (reason: ${reason})`);
+    this.logger.warn(
+      `Queue ${displayName} ${wasPaused ? 'pause note updated' : 'paused'} (${QueuebertService.describePause(info)})`,
+    );
 
     return {
       status: 'paused',
-      reason,
+      ...(info.reason ? { reason: info.reason } : {}),
+      ...(info.until ? { until: info.until } : {}),
       queues: [displayName],
       timestamp: new Date().toISOString(),
     };
@@ -1084,29 +1330,37 @@ export class QueuebertService implements OnModuleDestroy {
   }
 
   /**
-   * Pause multiple queues
+   * Pause multiple queues with the same note.
    * @param queuesWithKeys Array of queue objects with their statsKeys
-   * @param reason Optional pause reason
+   * @param options The reason, auto-resume time and source; a bare string is
+   *   accepted as the reason for older callers
    */
   async pauseQueues(
     queuesWithKeys: Array<{ queue: Queue; statsKey: string }>,
-    reason?: string,
+    options: PauseOptions | string = {},
   ): Promise<StatusResult> {
-    reason = normalizePauseReason(reason);
-    await Promise.all(queuesWithKeys.map(({ queue }) => queue.pause()));
+    const resolved =
+      typeof options === 'string' ? { reason: options } : options;
+    const reason = normalizePauseReason(resolved.reason);
 
-    await Promise.all(
-      queuesWithKeys.map(({ queue }) => writeQueuePause(queue, reason, 'api')),
+    const notes = await Promise.all(
+      queuesWithKeys.map(async ({ queue }) => {
+        const wasPaused = await queue.isPaused();
+        if (!wasPaused) await queue.pause();
+        return this.writePauseNote(queue, { ...resolved, reason }, wasPaused);
+      }),
     );
 
     const queueNames = queuesWithKeys.map(({ statsKey }) => statsKey);
-    this.logger.warn(
-      `Queues paused (reason: ${reason}): ${queueNames.join(', ')}`,
-    );
+    const summary = notes[0]
+      ? QueuebertService.describePause(notes[0])
+      : 'no queues';
+    this.logger.warn(`Queues paused (${summary}): ${queueNames.join(', ')}`);
 
     return {
       status: 'paused',
-      reason,
+      ...(reason ? { reason } : {}),
+      ...(resolved.until ? { until: resolved.until } : {}),
       queues: queueNames,
       timestamp: new Date().toISOString(),
     };
@@ -1138,6 +1392,389 @@ export class QueuebertService implements OnModuleDestroy {
   }
 
   /**
+   * Read jobs from a queue by state.
+   *
+   * Returns job info verbatim, including `data` — privacy tiers are applied by
+   * `applyJobPrivacy()` at the point a job leaves the API, so that internal
+   * callers (migration) are unaffected by inspection settings.
+   *
+   * Ordering is BullMQ's and differs per state: 'completed' and 'failed' come
+   * back newest-first, everything else oldest-first.
+   */
+  async listJobs(
+    queue: Queue,
+    options: ListJobsOptions = {},
+  ): Promise<JobInfo[]> {
+    const state = options.state ?? 'failed';
+    const start = options.start ?? 0;
+    const end = options.end ?? -1;
+
+    const jobs = await this.readJobsByState(queue, state, start, end);
+
+    // NOTE: filtering by name happens after the start/end window has been read
+    // from Redis, so it narrows within a page rather than across the state.
+    const filteredJobs = options.jobType
+      ? jobs.filter((job) => job.name === options.jobType)
+      : jobs;
+
+    return filteredJobs.map((job) => this.toJobInfo(job, state));
+  }
+
+  /**
+   * Read a single job by id, resolving its current state.
+   *
+   * Unlike `listJobs()` this costs an extra Redis round-trip for `getState()`,
+   * which is why the list path reuses the state it queried by instead.
+   *
+   * Returns job info verbatim; use `getJobDetail()` for the tiered response
+   * the HTTP surface serves.
+   */
+  async getJobById(queue: Queue, jobId: string): Promise<JobInfo | null> {
+    const job = await queue.getJob(jobId);
+    if (!job) return null;
+
+    const state = await job.getState();
+    return this.toJobInfo(job, state);
+  }
+
+  /**
+   * Build a job inspection page, including the state total.
+   */
+  async getJobList(
+    queue: Queue,
+    queueName: string,
+    options: ListJobsOptions = {},
+  ): Promise<JobListResult> {
+    const state = options.state ?? 'failed';
+    const start = options.start ?? 0;
+    const end = options.end ?? -1;
+
+    const [jobs, total] = await Promise.all([
+      this.listJobs(queue, { ...options, state, start, end }),
+      queue.getJobCountByTypes(state),
+    ]);
+
+    return {
+      queue: queueName,
+      state,
+      jobs: jobs.map((job) => this.applyJobPrivacy(job)),
+      total,
+      start,
+      end,
+      ...(options.jobType ? { jobTypeFilter: options.jobType } : {}),
+      timestamp: new Date().toISOString(),
+    };
+  }
+
+  /**
+   * Build a single-job inspection response, or null when the job is gone.
+   */
+  async getJobDetail(
+    queue: Queue,
+    queueName: string,
+    jobId: string,
+  ): Promise<JobDetailResult | null> {
+    const job = await this.getJobById(queue, jobId);
+    if (!job) return null;
+
+    return {
+      queue: queueName,
+      job: this.applyJobPrivacy(job),
+      timestamp: new Date().toISOString(),
+    };
+  }
+
+  /**
+   * Move a single failed or completed job back to wait.
+   */
+  async retryJob(
+    queue: Queue,
+    queueName: string,
+    jobId: string,
+    options: { state?: RetryableJobState; resetAttempts?: boolean } = {},
+  ): Promise<JobControlOutcome<JobRetryResult>> {
+    const requestedState = options.state ?? 'failed';
+
+    const job = await queue.getJob(jobId);
+    if (!job) {
+      return {
+        status: 'not-found',
+        message: `Job '${jobId}' not found in queue '${queueName}'`,
+      };
+    }
+
+    // Check the state up front so the caller gets the actual state named,
+    // rather than BullMQ's generic "not in the failed state" message.
+    const state = await job.getState();
+    if (state !== requestedState) {
+      return {
+        status: 'conflict',
+        state,
+        message: RETRYABLE_JOB_STATES.includes(state as RetryableJobState)
+          ? `Job '${jobId}' is in the '${state}' state, not '${requestedState}'. Retry it with state=${state}.`
+          : `Job '${jobId}' is in the '${state}' state and cannot be retried. Only failed or completed jobs can be retried.`,
+      };
+    }
+
+    const attemptsMade = job.attemptsMade;
+    try {
+      await job.retry(
+        requestedState,
+        options.resetAttempts
+          ? { resetAttemptsMade: true, resetAttemptsStarted: true }
+          : {},
+      );
+    } catch (error) {
+      const conflict = this.asJobConflict(error, state);
+      if (conflict) return conflict;
+      throw error;
+    }
+
+    return {
+      status: 'ok',
+      result: {
+        queue: queueName,
+        jobId,
+        name: job.name,
+        retriedFrom: requestedState,
+        attemptsMade: options.resetAttempts ? 0 : attemptsMade,
+        resetAttempts: options.resetAttempts ?? false,
+        timestamp: new Date().toISOString(),
+      },
+    };
+  }
+
+  /**
+   * Move a bounded page of failed or completed jobs back to wait.
+   *
+   * Deliberately does not use `queue.retryJobs()`. BullMQ's `count` option
+   * there is a per-iteration batch size and the call loops until the whole
+   * state is drained, so it can honour neither a cap nor a jobType filter.
+   * Retrying a bounded page job-by-job keeps `limit` meaningful and lets the
+   * response report which jobs failed to move.
+   */
+  async retryJobsByState(
+    queue: Queue,
+    queueName: string,
+    options: {
+      state?: RetryableJobState;
+      jobType?: string;
+      limit: number;
+      maxReportedFailures?: number;
+    },
+  ): Promise<JobBulkRetryResult> {
+    const state = options.state ?? 'failed';
+    const { limit } = options;
+    const maxReportedFailures = options.maxReportedFailures ?? 20;
+
+    // The page is read up front, so retrying jobs out of the state as we go
+    // cannot shift the window underneath us.
+    const jobs = await this.readJobsByState(queue, state, 0, limit - 1);
+    const targets = options.jobType
+      ? jobs.filter((job) => job.name === options.jobType)
+      : jobs;
+
+    let retried = 0;
+    let failed = 0;
+    const failures: JobRetryFailure[] = [];
+
+    for (const job of targets) {
+      try {
+        await job.retry(state);
+        retried++;
+      } catch (error) {
+        failed++;
+        if (failures.length < maxReportedFailures) {
+          failures.push({
+            jobId: job.id ?? 'unknown',
+            name: job.name,
+            message: error instanceof Error ? error.message : String(error),
+          });
+        }
+      }
+    }
+
+    if (failed > 0) {
+      this.logger.warn(
+        `Bulk retry on '${queueName}' (${state}): ${retried} retried, ${failed} failed`,
+      );
+    }
+
+    return {
+      queue: queueName,
+      state,
+      limit,
+      examined: targets.length,
+      retried,
+      failed,
+      failures,
+      ...(options.jobType ? { jobTypeFilter: options.jobType } : {}),
+      timestamp: new Date().toISOString(),
+    };
+  }
+
+  /**
+   * Remove a single job from a queue.
+   *
+   * An active job is not rejected up front: BullMQ can remove an active job
+   * that no worker holds a lock on, so the attempt is left to decide.
+   */
+  async removeJob(
+    queue: Queue,
+    queueName: string,
+    jobId: string,
+  ): Promise<JobControlOutcome<JobRemoveResult>> {
+    const job = await queue.getJob(jobId);
+    if (!job) {
+      return {
+        status: 'not-found',
+        message: `Job '${jobId}' not found in queue '${queueName}'`,
+      };
+    }
+
+    const name = job.name;
+    const state = await job.getState();
+
+    try {
+      await job.remove();
+    } catch (error) {
+      const conflict = this.asJobConflict(error, state);
+      if (conflict) return conflict;
+      throw error;
+    }
+
+    return {
+      status: 'ok',
+      result: {
+        queue: queueName,
+        jobId,
+        name,
+        removedFrom: state,
+        timestamp: new Date().toISOString(),
+      },
+    };
+  }
+
+  /**
+   * Recognise the failures BullMQ reports when a job cannot be acted on.
+   *
+   * BullMQ raises these as plain `Error`s with formatted messages rather than
+   * typed classes, so there is nothing to match on but the phrasing. Anything
+   * unrecognised is left for the caller to rethrow rather than being reported
+   * as a conflict.
+   */
+  private asJobConflict(
+    error: unknown,
+    state: InspectableJobState | 'unknown',
+  ): { status: 'conflict'; message: string; state: typeof state } | null {
+    const message = error instanceof Error ? error.message : String(error);
+    const isConflict =
+      /is not in the .* state/i.test(message) ||
+      /locked by another worker/i.test(message) ||
+      /missing (key|lock) for job/i.test(message) ||
+      /pending dependencies/i.test(message) ||
+      /belongs to a job scheduler/i.test(message);
+
+    return isConflict ? { status: 'conflict', message, state } : null;
+  }
+
+  /**
+   * Map a BullMQ job onto the shared JobInfo shape.
+   */
+  private toJobInfo(job: Job, state: JobInfo['state']): JobInfo {
+    const info: JobInfo = {
+      id: job.id ?? 'unknown',
+      name: job.name,
+      state,
+      data: job.data,
+      timestamp: job.timestamp,
+      attemptsMade: job.attemptsMade,
+      maxAttempts: job.opts?.attempts ?? 1,
+    };
+
+    if (job.processedOn !== undefined) info.processedOn = job.processedOn;
+    if (job.finishedOn !== undefined) info.finishedOn = job.finishedOn;
+    if (job.delay) info.delay = job.delay;
+    if (job.failedReason) info.failedReason = job.failedReason;
+    // BullMQ types stacktrace as string[] | null.
+    if (job.stacktrace?.length) info.stacktrace = job.stacktrace;
+    // BullMQ initialises progress to 0, so 0 is treated as "not reported"
+    // rather than emitted for every job that never called updateProgress().
+    if (job.progress !== undefined && job.progress !== 0) {
+      info.progress = job.progress;
+    }
+    if (job.returnvalue !== undefined && job.returnvalue !== null) {
+      info.returnvalue = job.returnvalue;
+    }
+
+    return info;
+  }
+
+  /**
+   * Apply privacy tiers to a job before it leaves the API.
+   *
+   * `data` and `returnvalue` are withheld unless `includeJobData` is set. A
+   * configured `jobRedaction` hook then runs over what remains; if it throws,
+   * the job is reduced to its identity fields rather than returned unscrubbed.
+   */
+  private applyJobPrivacy<T extends JobInfo>(info: T): T {
+    const scrubbed: T = { ...info };
+
+    if (!this.includeJobData) {
+      delete scrubbed.data;
+      delete scrubbed.returnvalue;
+    }
+
+    const redact = this.options.jobRedaction;
+    if (!redact) return scrubbed;
+
+    try {
+      return redact(scrubbed) as T;
+    } catch (error) {
+      this.logger.error(
+        `jobRedaction hook threw for job ${info.id}; withholding job detail: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+      return { id: info.id, name: info.name, state: info.state } as T;
+    }
+  }
+
+  /**
+   * Read raw jobs for a state using BullMQ's per-state getters.
+   *
+   * Deliberately uses the individual getters rather than `queue.getJobs()`:
+   * each getter carries BullMQ's own sort direction for that state, and going
+   * through the generic call would silently reorder waiting/delayed reads that
+   * migration depends on.
+   */
+  private async readJobsByState(
+    queue: Queue,
+    state: InspectableJobState,
+    start: number,
+    end: number,
+  ): Promise<Job[]> {
+    switch (state) {
+      case 'waiting':
+        return queue.getWaiting(start, end);
+      case 'waiting-children':
+        return queue.getWaitingChildren(start, end);
+      case 'active':
+        return queue.getActive(start, end);
+      case 'delayed':
+        return queue.getDelayed(start, end);
+      case 'prioritized':
+        return queue.getPrioritized(start, end);
+      case 'completed':
+        return queue.getCompleted(start, end);
+      case 'failed':
+        return queue.getFailed(start, end);
+      default:
+        return [];
+    }
+  }
+
+  /**
    * Get jobs from a queue by state for migration
    */
   private async getJobsByState(
@@ -1146,34 +1783,17 @@ export class QueuebertService implements OnModuleDestroy {
     jobType?: string,
     limit?: number,
   ): Promise<MigrationJobInfo[]> {
-    let jobs: Awaited<ReturnType<Queue['getWaiting']>>;
+    if (limit !== undefined && limit <= 0) return [];
 
-    switch (state) {
-      case 'waiting':
-        jobs = await queue.getWaiting(0, limit ? limit - 1 : undefined);
-        break;
-      case 'delayed':
-        jobs = await queue.getDelayed(0, limit ? limit - 1 : undefined);
-        break;
-      case 'failed':
-        jobs = await queue.getFailed(0, limit ? limit - 1 : undefined);
-        break;
-      default:
-        jobs = [];
-    }
+    const jobs = await this.listJobs(queue, {
+      state,
+      jobType,
+      start: 0,
+      end: limit === undefined ? -1 : limit - 1,
+    });
 
-    // Filter by job type if specified
-    const filteredJobs = jobType
-      ? jobs.filter((job) => job.name === jobType)
-      : jobs;
-
-    return filteredJobs.map((job) => {
-      const info: MigrationJobInfo = {
-        id: job.id ?? 'unknown',
-        name: job.name,
-        data: job.data,
-        state,
-      };
+    return jobs.map((job) => {
+      const info: MigrationJobInfo = { ...job, state };
 
       if (state === 'delayed' && job.delay) {
         const processedOn = job.processedOn || Date.now();
@@ -1181,11 +1801,6 @@ export class QueuebertService implements OnModuleDestroy {
           0,
           job.delay - (Date.now() - processedOn),
         );
-      }
-
-      if (state === 'failed') {
-        info.attemptsMade = job.attemptsMade;
-        info.failedReason = job.failedReason ?? undefined;
       }
 
       return info;
@@ -1243,15 +1858,9 @@ export class QueuebertService implements OnModuleDestroy {
 
     // Apply total limit for sample jobs (limit to 50 for preview)
     const sampleLimit = Math.min(params.limit || 50, 50);
-    const sampleJobs = jobs.slice(0, sampleLimit).map((job) => {
-      if (this.options.includeJobDataInMigrationPreview) {
-        return job;
-      }
-
-      const redactedJob = { ...job };
-      delete redactedJob.data;
-      return redactedJob;
-    });
+    const sampleJobs = jobs
+      .slice(0, sampleLimit)
+      .map((job) => this.applyJobPrivacy(job));
 
     // Calculate estimated duration based on batch size and delay
     const batchSize = params.batchSize || 100;
@@ -1367,21 +1976,50 @@ export class QueuebertService implements OnModuleDestroy {
   private async pauseQueuesForMigration(
     sourceQueue: Queue,
     targetQueue: Queue,
+    migrationId?: string,
   ): Promise<MigrationQueueGuard> {
     const [sourceWasPaused, targetWasPaused] = await Promise.all([
       sourceQueue.isPaused(),
       targetQueue.isPaused(),
     ]);
 
+    // Pauses the migration performs carry a note saying so, so someone
+    // opening the dashboard mid-migration sees why. A queue that was already
+    // paused keeps whatever note it had.
+    const note: PauseOptions = {
+      reason: migrationId ? `Migration ${migrationId}` : 'Migration',
+      source: 'migration',
+    };
+    const pauseFor = async (queue: Queue) => {
+      await queue.pause();
+      try {
+        await this.writePauseNote(queue, note, false);
+      } catch (error) {
+        this.logger.warn(
+          `Failed to write migration pause note for queue ${queue.name}: ${error}`,
+        );
+      }
+    };
+    const resumeFor = async (queue: Queue) => {
+      await queue.resume();
+      try {
+        await clearQueuePause(queue);
+      } catch (error) {
+        this.logger.warn(
+          `Failed to clear migration pause note for queue ${queue.name}: ${error}`,
+        );
+      }
+    };
+
     await Promise.all([
-      sourceWasPaused ? Promise.resolve() : sourceQueue.pause(),
-      targetWasPaused ? Promise.resolve() : targetQueue.pause(),
+      sourceWasPaused ? Promise.resolve() : pauseFor(sourceQueue),
+      targetWasPaused ? Promise.resolve() : pauseFor(targetQueue),
     ]);
 
     const activeCount = await sourceQueue.getActiveCount();
     if (activeCount > 0) {
-      if (!targetWasPaused) await targetQueue.resume();
-      if (!sourceWasPaused) await sourceQueue.resume();
+      if (!targetWasPaused) await resumeFor(targetQueue);
+      if (!sourceWasPaused) await resumeFor(sourceQueue);
       throw new Error(
         `Source queue '${sourceQueue.name}' still has ${activeCount} active job(s); retry after they finish`,
       );
@@ -1390,8 +2028,8 @@ export class QueuebertService implements OnModuleDestroy {
     return {
       restore: async (leavePaused: boolean) => {
         if (leavePaused) return;
-        if (!targetWasPaused) await targetQueue.resume();
-        if (!sourceWasPaused) await sourceQueue.resume();
+        if (!targetWasPaused) await resumeFor(targetQueue);
+        if (!sourceWasPaused) await resumeFor(sourceQueue);
       },
     };
   }
@@ -2009,7 +2647,11 @@ export class QueuebertService implements OnModuleDestroy {
 
     try {
       lease = await this.acquireMigrationLease(sourceQueue, sourceRedisId);
-      queueGuard = await this.pauseQueuesForMigration(sourceQueue, targetQueue);
+      queueGuard = await this.pauseQueuesForMigration(
+        sourceQueue,
+        targetQueue,
+        migrationId,
+      );
 
       for (const state of states) {
         // Check for cancellation

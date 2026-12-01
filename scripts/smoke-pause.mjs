@@ -48,9 +48,11 @@ const options = {
   endpoints: ['pause', 'resume'],
   includeRedisStats: false,
 };
+const getQueues = () => new Map([[name, { queue: queue.queue }]]);
 const service = new QueuebertService(
   options,
   new QueuebertIntegrationRegistry(),
+  getQueues,
 );
 class SmokeModule {}
 Module({
@@ -60,7 +62,7 @@ Module({
     { provide: QUEUEBERT_OPTIONS, useValue: options },
     {
       provide: QUEUEBERT_QUEUES,
-      useValue: () => new Map([[name, { queue: queue.queue }]]),
+      useValue: getQueues,
     },
   ],
 })(SmokeModule);
@@ -110,6 +112,7 @@ try {
   assert.equal(workerStats.paused, false);
   assert.equal(workerStats.pause, undefined);
   assert.equal(workerStats.workerPauses.length, 2);
+  assert.equal(workerStats.workers.count, 2);
   assert.deepEqual(
     new Set(workerStats.workerPauses.map((entry) => entry.reason)),
     new Set(['Inspecting a job', 'Waiting for credentials']),
@@ -117,11 +120,23 @@ try {
   await workers[0].resume();
   assert.equal((await stats()).workerPauses.length, 1);
   await workers[1].close();
-  assert.equal((await stats()).workerPauses, undefined);
+  const afterClose = await stats();
+  assert.equal(afterClose.workerPauses, undefined);
+  assert.equal(afterClose.workers.count, 1);
+  assert.equal(afterClose.workers.lastStop.reason, 'closed');
 
   const all = await (await fetch(`${base}/q/stats`)).json();
   assert.equal(all.capabilities.canPauseWithReason, true);
-  assert.equal(all.capabilities.canPauseUntil, false);
+  assert.equal(all.capabilities.canPauseUntil, true);
+  const until = new Date(Date.now() + 60_000).toISOString();
+  assert.equal((await post(pause, { reason: 'Deploy', until })).status, 201);
+  assert.equal((await stats()).pause.until, until);
+  assert.deepEqual(await service.resumeExpiredPauses(Date.parse(until)), [
+    name,
+  ]);
+  assert.equal(await queue.isPaused(), false);
+  assert.equal((await stats()).pause, undefined);
+
   assert.equal((await post(`${base}/q/pause`)).status, 201);
   assert.equal((await stats()).paused, true);
   assert.equal((await stats()).pause.reason, undefined);
@@ -135,6 +150,8 @@ try {
     queue.queue.toKey('queuebert:pause'),
     queue.queue.toKey('pause-reason'),
     queue.queue.toKey('queuebert:worker-pauses'),
+    queue.queue.toKey('qb:workers'),
+    queue.queue.toKey('qb:last-stop'),
   );
   await queue.queue.obliterate({ force: true });
   await queue.close();

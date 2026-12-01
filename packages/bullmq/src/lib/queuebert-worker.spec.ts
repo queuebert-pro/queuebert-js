@@ -28,6 +28,16 @@ jest.mock('bullmq', () => {
   };
 });
 
+/**
+ * Presence writes settle over several microtask turns (client lookup, then
+ * the MULTI), so a single resolved promise is not enough to observe them.
+ */
+async function flush(turns = 30): Promise<void> {
+  for (let i = 0; i < turns; i++) {
+    await Promise.resolve();
+  }
+}
+
 describe('QueuebertWorker', () => {
   let worker: QueuebertWorker;
   let mockProcessor: jest.Mock;
@@ -245,6 +255,59 @@ describe('QueuebertWorker', () => {
 
       expect(mockBullMQWorker.close).toHaveBeenCalledWith(true);
     });
+
+    it('records an application close and tells listeners once', async () => {
+      const listener = jest.fn();
+      worker.onStopped(listener);
+
+      await worker.close();
+      // BullMQ's own closed event arriving afterwards must not double up
+      const closedHandler = mockBullMQWorker.on.mock.calls.find(
+        ([event]: [string]) => event === 'closed',
+      )?.[1];
+      closedHandler?.();
+      await flush();
+
+      expect(worker.lastStop).toMatchObject({
+        reason: 'closed',
+        description: 'Closed by the application',
+        jobsProcessed: 0,
+      });
+      expect(listener).toHaveBeenCalledTimes(1);
+      expect(listener).toHaveBeenCalledWith(worker.lastStop);
+    });
+
+    it('records a shutdown when closed through shutdown()', async () => {
+      await worker.shutdown();
+
+      expect(mockBullMQWorker.close).toHaveBeenCalled();
+      expect(worker.lastStop?.reason).toBe('shutdown');
+    });
+
+    it('blames a lost connection when BullMQ closes the worker itself', async () => {
+      const handlers = Object.fromEntries(
+        mockBullMQWorker.on.mock.calls.map(
+          ([event, handler]: [string, any]) => [event, handler],
+        ),
+      );
+
+      handlers['ioredis:close']();
+      handlers['closed']();
+      await flush();
+
+      expect(worker.isRunning).toBe(false);
+      expect(worker.lastStop?.reason).toBe('lost_connection');
+    });
+
+    it('drops a stop listener', async () => {
+      const listener = jest.fn();
+      worker.onStopped(listener);
+      worker.offStopped(listener);
+
+      await worker.close();
+
+      expect(listener).not.toHaveBeenCalled();
+    });
   });
 
   describe('getStats', () => {
@@ -448,6 +511,102 @@ describe('QueuebertWorker', () => {
           duration: expect.any(Number),
         }),
       );
+    });
+
+    it('reports the retry lifecycle on job:failed', async () => {
+      mockProcessor.mockRejectedValue(new Error('Job failed'));
+      const failListener = jest.fn();
+      worker.on('job:failed', failListener);
+
+      await expect(
+        wrappedProcessor({ ...mockJob, opts: { attempts: 3 } }, 'token'),
+      ).rejects.toThrow('Job failed');
+
+      expect(failListener).toHaveBeenCalledWith(
+        expect.objectContaining({
+          attempt: 1,
+          maxAttempts: 3,
+          isFinalAttempt: false,
+        }),
+      );
+    });
+
+    it('emits job:retrying when another attempt is coming', async () => {
+      mockProcessor.mockRejectedValue(new Error('Job failed'));
+      const retryListener = jest.fn();
+      worker.on('job:retrying', retryListener);
+
+      await expect(
+        wrappedProcessor(
+          { ...mockJob, attemptsMade: 1, opts: { attempts: 3 } },
+          'token',
+        ),
+      ).rejects.toThrow('Job failed');
+
+      expect(retryListener).toHaveBeenCalledWith(
+        expect.objectContaining({
+          event: 'job:retrying',
+          jobId: 'job-123',
+          jobName: 'test-job',
+          queueName: 'test-queue',
+          attempt: 2,
+          maxAttempts: 3,
+          isFinalAttempt: false,
+          error: expect.any(Error),
+        }),
+      );
+    });
+
+    it('does not emit job:retrying on the final attempt', async () => {
+      mockProcessor.mockRejectedValue(new Error('Job failed'));
+      const retryListener = jest.fn();
+      const failListener = jest.fn();
+      worker.on('job:retrying', retryListener);
+      worker.on('job:failed', failListener);
+
+      await expect(
+        wrappedProcessor(
+          { ...mockJob, attemptsMade: 2, opts: { attempts: 3 } },
+          'token',
+        ),
+      ).rejects.toThrow('Job failed');
+
+      expect(retryListener).not.toHaveBeenCalled();
+      expect(failListener).toHaveBeenCalledWith(
+        expect.objectContaining({ attempt: 3, isFinalAttempt: true }),
+      );
+    });
+
+    it('does not emit job:retrying for an unrecoverable error', async () => {
+      const unrecoverable = new Error('do not retry');
+      unrecoverable.name = 'UnrecoverableError';
+      mockProcessor.mockRejectedValue(unrecoverable);
+      const retryListener = jest.fn();
+      worker.on('job:retrying', retryListener);
+
+      await expect(
+        wrappedProcessor({ ...mockJob, opts: { attempts: 3 } }, 'token'),
+      ).rejects.toThrow('do not retry');
+
+      expect(retryListener).not.toHaveBeenCalled();
+    });
+
+    it('does not emit job:retrying when the handler discarded the job', async () => {
+      mockProcessor.mockImplementation(async (job: { discard: () => void }) => {
+        job.discard();
+        throw new Error('Job failed');
+      });
+      const retryListener = jest.fn();
+      worker.on('job:retrying', retryListener);
+
+      await expect(
+        wrappedProcessor(
+          { ...mockJob, opts: { attempts: 3 }, discard: jest.fn() },
+          'token',
+        ),
+      ).rejects.toThrow('Job failed');
+
+      expect(retryListener).not.toHaveBeenCalled();
     });
 
     it('should track job duration', async () => {

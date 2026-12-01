@@ -1,8 +1,9 @@
 import {
-  Controller,
   Body,
+  Controller,
   Get,
   Post,
+  Delete,
   Query,
   Param,
   Inject,
@@ -12,12 +13,14 @@ import {
 import type { Type } from '@nestjs/common';
 import * as BullMQ from 'bullmq';
 
+import { parsePauseRequest, PauseRequestError } from './pause-note';
 import { QueuebertService } from './queuebert.service';
-import { normalizePauseReason } from './pause';
 import {
   QUEUEBERT_OPTIONS,
   QUEUEBERT_QUEUES,
   DEFAULT_REDIS_INSTANCE_ID,
+  INSPECTABLE_JOB_STATES,
+  RETRYABLE_JOB_STATES,
 } from './types';
 import type {
   QueuebertModuleOptions,
@@ -25,6 +28,9 @@ import type {
   QueuebertEndpoint,
   MigrationParams,
   MigrationJobState,
+  InspectableJobState,
+  RetryableJobState,
+  JobControlOutcome,
   CacheMigrationParams,
 } from './types';
 
@@ -34,27 +40,12 @@ const VALID_MIGRATION_STATES: MigrationJobState[] = [
   'failed',
 ];
 const MAX_MIGRATION_LIMIT = 100_000;
+const DEFAULT_JOBS_PAGE_SIZE = 50;
+const MAX_JOBS_PAGE_SIZE = 100;
+const DEFAULT_BULK_RETRY_LIMIT = 50;
+const MAX_BULK_RETRY_LIMIT = 1_000;
 const MAX_MIGRATION_BATCH_SIZE = 5_000;
 const MAX_MIGRATION_DELAY_MS = 60_000;
-
-function pauseReason(body: unknown): string | undefined {
-  if (body === undefined) return undefined;
-  if (!body || typeof body !== 'object' || Array.isArray(body))
-    throw new HttpException(
-      'Pause body must be a JSON object.',
-      HttpStatus.BAD_REQUEST,
-    );
-  if (Object.keys(body).some((key) => key !== 'reason'))
-    throw new HttpException(
-      'Only reason is supported; automatic resume is not available.',
-      HttpStatus.BAD_REQUEST,
-    );
-  try {
-    return normalizePauseReason((body as { reason?: string }).reason);
-  } catch (error) {
-    throw new HttpException((error as Error).message, HttpStatus.BAD_REQUEST);
-  }
-}
 
 function parsePositiveInteger(
   value: string | undefined,
@@ -102,6 +93,20 @@ function parseNonNegativeInteger(
   return parsed;
 }
 
+/**
+ * Validate a pause body, turning a rejection into a 400 the client can show.
+ */
+function readPauseRequest(body: unknown) {
+  try {
+    return parsePauseRequest(body);
+  } catch (error) {
+    if (error instanceof PauseRequestError) {
+      throw new HttpException(error.message, HttpStatus.BAD_REQUEST);
+    }
+    throw error;
+  }
+}
+
 function parseMigrationStates(
   states: string | undefined,
 ): MigrationJobState[] | undefined {
@@ -122,6 +127,64 @@ function parseMigrationStates(
   return parsedStates as MigrationJobState[];
 }
 
+function parseInspectableJobState(
+  value: string | undefined,
+): InspectableJobState {
+  if (value === undefined || value.trim() === '') return 'failed';
+
+  const state = value.trim();
+  if (!INSPECTABLE_JOB_STATES.includes(state as InspectableJobState)) {
+    throw new HttpException(
+      `state must be one of: ${INSPECTABLE_JOB_STATES.join(', ')}`,
+      HttpStatus.BAD_REQUEST,
+    );
+  }
+
+  return state as InspectableJobState;
+}
+
+function parseRetryableJobState(value: string | undefined): RetryableJobState {
+  if (value === undefined || value.trim() === '') return 'failed';
+
+  const state = value.trim();
+  if (!RETRYABLE_JOB_STATES.includes(state as RetryableJobState)) {
+    throw new HttpException(
+      `state must be one of: ${RETRYABLE_JOB_STATES.join(', ')}`,
+      HttpStatus.BAD_REQUEST,
+    );
+  }
+
+  return state as RetryableJobState;
+}
+
+function parseBooleanFlag(
+  value: string | undefined,
+  name: string,
+): boolean | undefined {
+  if (value === undefined || value.trim() === '') return undefined;
+
+  const flag = value.trim().toLowerCase();
+  if (flag === 'true' || flag === '1') return true;
+  if (flag === 'false' || flag === '0') return false;
+
+  throw new HttpException(
+    `${name} must be true or false`,
+    HttpStatus.BAD_REQUEST,
+  );
+}
+
+/**
+ * Unwrap a job control outcome, mapping the failure cases onto HTTP.
+ */
+function unwrapJobOutcome<T>(outcome: JobControlOutcome<T>): T {
+  if (outcome.status === 'ok') return outcome.result;
+
+  throw new HttpException(
+    outcome.message,
+    outcome.status === 'not-found' ? HttpStatus.NOT_FOUND : HttpStatus.CONFLICT,
+  );
+}
+
 /**
  * Interface for the public methods of QueuebertController
  * This allows us to define an explicit return type for the factory function
@@ -140,6 +203,27 @@ export interface IQueuebertController {
   ): Promise<unknown>;
   drainQueue(queueName: string): Promise<unknown>;
   getQueueMetrics(queueName: string): Promise<unknown>;
+  listQueueJobs(
+    queueName: string,
+    state?: string,
+    jobType?: string,
+    start?: string,
+    end?: string,
+  ): Promise<unknown>;
+  getQueueJob(queueName: string, jobId: string): Promise<unknown>;
+  retryQueueJobs(
+    queueName: string,
+    state?: string,
+    jobType?: string,
+    limit?: string,
+  ): Promise<unknown>;
+  retryQueueJob(
+    queueName: string,
+    jobId: string,
+    state?: string,
+    resetAttempts?: string,
+  ): Promise<unknown>;
+  removeQueueJob(queueName: string, jobId: string): Promise<unknown>;
   getMigrationQueues(): Promise<unknown>;
   listMigrations(): Promise<unknown>;
   previewMigration(
@@ -269,21 +353,23 @@ export function createQueuebertController(
 
     /**
      * POST /pause
-     * Pause all configured queues
+     * Pause all configured queues. An optional JSON body carries a `reason`
+     * and an auto-resume `until`; see `parsePauseRequest` for the limits.
      */
     @Post('pause')
     async pauseAll(@Body() body?: unknown) {
       this.requireEndpoint('pause');
+      const request = readPauseRequest(body);
       const queuesWithKeys = Array.from(this.queues.entries()).map(
         ([statsKey, { queue }]) => ({
           queue,
           statsKey,
         }),
       );
-      return this._queuebertService.pauseQueues(
-        queuesWithKeys,
-        pauseReason(body),
-      );
+      return this._queuebertService.pauseQueues(queuesWithKeys, {
+        ...request,
+        source: 'api',
+      });
     }
 
     /**
@@ -334,7 +420,9 @@ export function createQueuebertController(
 
     /**
      * POST /:queueName/pause
-     * Pause a specific queue
+     * Pause a specific queue. An optional JSON body carries a `reason` and an
+     * auto-resume `until`. Posting to a queue that is already paused updates
+     * the note, which is how a client attaches a reason after pausing.
      */
     @Post(':queueName/pause')
     async pauseQueue(
@@ -342,10 +430,11 @@ export function createQueuebertController(
       @Body() body?: unknown,
     ) {
       this.requireEndpoint('pause');
+      const request = readPauseRequest(body);
       const { queue } = this.getQueueByName(queueName);
       return this._queuebertService.pauseQueue(
         queue,
-        pauseReason(body),
+        { ...request, source: 'api' },
         queueName,
       );
     }
@@ -456,6 +545,153 @@ export function createQueuebertController(
         hasProcessor: !!processor,
         timestamp: new Date().toISOString(),
       };
+    }
+
+    /**
+     * GET /:queueName/jobs
+     * Read-only job inspection. Defaults to the failed state, which is the
+     * case this exists for.
+     *
+     * Requires the 'jobs' endpoint to be enabled; it is off by default because
+     * responses carry per-job failure reasons and stack traces.
+     */
+    @Get(':queueName/jobs')
+    async listQueueJobs(
+      @Param('queueName') queueName: string,
+      @Query('state') state?: string,
+      @Query('jobType') jobType?: string,
+      @Query('start') start?: string,
+      @Query('end') end?: string,
+    ) {
+      this.requireEndpoint('jobs');
+      const { queue } = this.getQueueByName(queueName);
+
+      const jobState = parseInspectableJobState(state);
+      const startIndex = parseNonNegativeInteger(start, 'start') ?? 0;
+      const endIndex =
+        parseNonNegativeInteger(end, 'end') ??
+        startIndex + DEFAULT_JOBS_PAGE_SIZE - 1;
+
+      if (endIndex < startIndex) {
+        throw new HttpException(
+          'end must be greater than or equal to start',
+          HttpStatus.BAD_REQUEST,
+        );
+      }
+      if (endIndex - startIndex + 1 > MAX_JOBS_PAGE_SIZE) {
+        throw new HttpException(
+          `start/end may span at most ${MAX_JOBS_PAGE_SIZE} jobs`,
+          HttpStatus.BAD_REQUEST,
+        );
+      }
+
+      return this._queuebertService.getJobList(queue, queueName, {
+        state: jobState,
+        jobType: jobType?.trim() || undefined,
+        start: startIndex,
+        end: endIndex,
+      });
+    }
+
+    /**
+     * GET /:queueName/jobs/:jobId
+     * Full detail for a single job, including its resolved current state.
+     */
+    @Get(':queueName/jobs/:jobId')
+    async getQueueJob(
+      @Param('queueName') queueName: string,
+      @Param('jobId') jobId: string,
+    ) {
+      this.requireEndpoint('jobs');
+      const { queue } = this.getQueueByName(queueName);
+
+      const detail = await this._queuebertService.getJobDetail(
+        queue,
+        queueName,
+        jobId,
+      );
+      if (!detail) {
+        throw new HttpException(
+          `Job '${jobId}' not found in queue '${queueName}'`,
+          HttpStatus.NOT_FOUND,
+        );
+      }
+
+      return detail;
+    }
+
+    /**
+     * POST /:queueName/jobs/retry
+     * Move a bounded page of failed (or completed) jobs back to wait.
+     *
+     * `limit` is a real cap on how many jobs are retried, unlike BullMQ's own
+     * `retryJobs({ count })`, where count is a per-iteration batch size and
+     * the call drains the entire state.
+     *
+     * NOTE: this shadows a job whose id is literally 'retry'. That matches how
+     * the migration routes already treat 'preview'/'start'/'execute'.
+     */
+    @Post(':queueName/jobs/retry')
+    async retryQueueJobs(
+      @Param('queueName') queueName: string,
+      @Query('state') state?: string,
+      @Query('jobType') jobType?: string,
+      @Query('limit') limit?: string,
+    ) {
+      this.requireEndpoint('retry');
+      const { queue } = this.getQueueByName(queueName);
+
+      return this._queuebertService.retryJobsByState(queue, queueName, {
+        state: parseRetryableJobState(state),
+        jobType: jobType?.trim() || undefined,
+        limit:
+          parsePositiveInteger(limit, 'limit', MAX_BULK_RETRY_LIMIT) ??
+          DEFAULT_BULK_RETRY_LIMIT,
+      });
+    }
+
+    /**
+     * POST /:queueName/jobs/:jobId/retry
+     * Move one failed (or completed) job back to wait.
+     *
+     * Returns 409 when the job is in a state it cannot be retried from.
+     */
+    @Post(':queueName/jobs/:jobId/retry')
+    async retryQueueJob(
+      @Param('queueName') queueName: string,
+      @Param('jobId') jobId: string,
+      @Query('state') state?: string,
+      @Query('resetAttempts') resetAttempts?: string,
+    ) {
+      this.requireEndpoint('retry');
+      const { queue } = this.getQueueByName(queueName);
+
+      return unwrapJobOutcome(
+        await this._queuebertService.retryJob(queue, queueName, jobId, {
+          state: parseRetryableJobState(state),
+          resetAttempts: parseBooleanFlag(resetAttempts, 'resetAttempts'),
+        }),
+      );
+    }
+
+    /**
+     * DELETE /:queueName/jobs/:jobId
+     * Remove a single job.
+     *
+     * Returns 409 when BullMQ refuses the removal, most commonly because the
+     * job is locked by a worker that is processing it.
+     */
+    @Delete(':queueName/jobs/:jobId')
+    async removeQueueJob(
+      @Param('queueName') queueName: string,
+      @Param('jobId') jobId: string,
+    ) {
+      this.requireEndpoint('remove');
+      const { queue } = this.getQueueByName(queueName);
+
+      return unwrapJobOutcome(
+        await this._queuebertService.removeJob(queue, queueName, jobId),
+      );
     }
 
     /**

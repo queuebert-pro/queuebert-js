@@ -1,20 +1,20 @@
 import type { Queue } from 'bullmq';
 
-export const MAX_PAUSE_REASON_LENGTH = 200;
-
-export interface QueuePauseInfo {
-  reason?: string;
-  pausedAt?: string;
-  source: 'api' | 'queue' | 'worker' | 'migration';
-}
+import {
+  decodePauseNote,
+  encodePauseNote,
+  MAX_PAUSE_REASON_LENGTH,
+} from './pause-note';
+import type { QueuePauseInfo } from './types';
 
 export interface WorkerPauseInfo extends QueuePauseInfo {
   workerId: string;
+  source: 'worker';
 }
 
 export type PauseTarget = Pick<Queue, 'client' | 'toKey'>;
 
-/** Shared validation for direct callers as well as the HTTP endpoints. */
+/** Validate a reason supplied by a direct caller. */
 export function normalizePauseReason(reason?: string): string | undefined {
   if (reason !== undefined && typeof reason !== 'string')
     throw new TypeError('Pause reason must be a string.');
@@ -29,16 +29,21 @@ export function normalizePauseReason(reason?: string): string | undefined {
 export async function writeQueuePause(
   target: PauseTarget,
   reason: string | undefined,
-  source: QueuePauseInfo['source'],
+  source: string,
+  {
+    until,
+    preservePausedAt = true,
+  }: { until?: string; preservePausedAt?: boolean } = {},
 ): Promise<QueuePauseInfo> {
   const client = await target.client;
-  const existing = await readQueuePause(target);
+  const existing = preservePausedAt ? await readQueuePause(target) : undefined;
   const info: QueuePauseInfo = {
     ...(reason ? { reason } : {}),
     pausedAt: existing?.pausedAt ?? new Date().toISOString(),
+    ...(until ? { until } : {}),
     source,
   };
-  await client.set(target.toKey('queuebert:pause'), JSON.stringify(info));
+  await client.set(target.toKey('queuebert:pause'), encodePauseNote(info));
   // Keep the legacy plain-text reason key interoperable.
   if (reason) await client.set(target.toKey('pause-reason'), reason);
   else await client.del(target.toKey('pause-reason'));
@@ -55,32 +60,25 @@ export async function readQueuePause(
   target: PauseTarget,
 ): Promise<QueuePauseInfo | undefined> {
   const client = await target.client;
-  const raw = await client.get(target.toKey('queuebert:pause'));
-  if (raw) {
-    try {
-      const value = JSON.parse(raw) as QueuePauseInfo;
-      if (
-        value &&
-        typeof value.pausedAt === 'string' &&
-        Number.isFinite(Date.parse(value.pausedAt)) &&
-        ['api', 'queue', 'worker', 'migration'].includes(value.source) &&
-        (value.reason === undefined ||
-          (typeof value.reason === 'string' &&
-            value.reason.length <= MAX_PAUSE_REASON_LENGTH))
-      )
-        return {
-          reason: value.reason,
-          pausedAt: value.pausedAt,
-          source: value.source,
-        };
-    } catch {
-      /* Accept legacy plain-text reasons below. */
-    }
+  const note = decodePauseNote(
+    await client.get(target.toKey('queuebert:pause')),
+  );
+  if (
+    note?.pausedAt &&
+    Number.isFinite(Date.parse(note.pausedAt)) &&
+    note.source &&
+    (note.reason?.length ?? 0) <= MAX_PAUSE_REASON_LENGTH
+  ) {
+    return note;
   }
-  const reason = await client.get(target.toKey('pause-reason'));
-  return reason && reason.length <= MAX_PAUSE_REASON_LENGTH
-    ? { reason, source: 'api' }
-    : undefined;
+
+  // Earlier versions used this key for either a plain reason or a JSON note.
+  const legacy = decodePauseNote(
+    await client.get(target.toKey('pause-reason')),
+  );
+  if (!legacy || (legacy.reason?.length ?? 0) > MAX_PAUSE_REASON_LENGTH)
+    return undefined;
+  return { ...legacy, source: legacy.source ?? 'api' };
 }
 
 /** Worker-local pauses never imply that the whole queue is paused. */
@@ -88,6 +86,7 @@ export async function readWorkerPauses(
   target: PauseTarget,
 ): Promise<WorkerPauseInfo[]> {
   const client = await target.client;
+  if (typeof client?.hgetall !== 'function') return [];
   const entries = await client.hgetall(target.toKey('queuebert:worker-pauses'));
   return Object.entries(entries).flatMap(([workerId, raw]) => {
     try {

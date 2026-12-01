@@ -357,8 +357,8 @@ describe('QueuebertService migration and cache behavior', () => {
       queues: ['primary'],
     });
     expect(queue.__redis.set).toHaveBeenCalledWith(
-      'bull:emails:pause-reason',
-      'maintenance',
+      'bull:emails:queuebert:pause',
+      expect.stringContaining('"reason":"maintenance"'),
     );
 
     await expect(service.resumeQueue(queue, 'primary')).resolves.toMatchObject({
@@ -385,12 +385,12 @@ describe('QueuebertService migration and cache behavior', () => {
     expect(emails.pause).toHaveBeenCalled();
     expect(reports.pause).toHaveBeenCalled();
     expect(emails.__redis.set).toHaveBeenCalledWith(
-      'bull:emails:pause-reason',
-      'deploy',
+      'bull:emails:queuebert:pause',
+      expect.stringContaining('"reason":"deploy"'),
     );
     expect(reports.__redis.set).toHaveBeenCalledWith(
-      'bull:reports:pause-reason',
-      'deploy',
+      'bull:reports:queuebert:pause',
+      expect.stringContaining('"reason":"deploy"'),
     );
 
     await expect(service.resumeQueues(queues)).resolves.toMatchObject({
