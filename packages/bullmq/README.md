@@ -1,40 +1,18 @@
 # @queuebert/bullmq
 
-BullMQ helpers for Queuebert-aware NestJS applications.
-
-This package provides wrappers and base classes for collecting Queuebert stats
-from BullMQ queues and workers without putting the integration inside
-`@queuebert/nest`.
+Collect stats from BullMQ background jobs with `QueuebertQueue` and
+`QueuebertWorker`, or extend `BaseQueueProcessor` in NestJS. Track job
+duration, throughput, completions, and failures. Use lifecycle hooks to react
+to job outcomes and Redis-backed pause notes to explain why work stopped.
 
 [Read the BullMQ helpers guide.](https://www.queuebert.com/docs/node/bullmq)
 
-## Pause notes
-
-```ts
-await queue.pause('Deploying API v2.3'); // queue-wide
-const note = await queue.getPauseInfo();
-await queue.resume(); // clears the queue note
-
-await worker.pause(false, 'Inspecting an active job'); // only this worker
-await service.pauseWorker('emails', false, 'Waiting for credentials');
-await worker.resume(); // clears only this worker's note
-```
-
-Notes are optional, trimmed, and limited to 200 characters. Existing boolean
-`worker.pause(doNotWaitActive)` calls still work. Queue notes use the same
-Redis schema as `@queuebert/nest`. Worker notes are keyed by BullMQ worker ID,
-renewed every 30 seconds, expire from reporting after 90 seconds without a
-heartbeat, and are removed on resume/close. Monitoring stats expose them as
-`workerPauses[]`, separately from `paused` and `pause` (queue-wide state).
-Pausing one worker never changes the queue-wide paused flag. Worker notes
-describe a live worker pause, not a persistent instruction to pause a restarted
-worker. Calls made directly on the underlying BullMQ objects bypass this note
-lifecycle. Do not include secrets in operational notes.
-
 ## Installation
 
+Requires Node.js 24, BullMQ 5, and NestJS 11 peer dependencies.
+
 ```sh
-pnpm add @queuebert/bullmq @queuebert/nest @nestjs/bullmq @nestjs/common @nestjs/core bullmq
+npm install @queuebert/bullmq @queuebert/nest @nestjs/bullmq@11 @nestjs/common@11 @nestjs/core@11 bullmq@5
 ```
 
 ## Exports
@@ -296,6 +274,29 @@ await queue.add('welcome', {
 
 console.log(worker.getStats());
 ```
+
+## Pause notes
+
+```ts
+await queue.pause('Deploying API v2.3'); // queue-wide
+const note = await queue.getPauseInfo();
+await queue.resume(); // clears the queue note
+
+await worker.pause(false, 'Inspecting an active job'); // only this worker
+await service.pauseWorker('emails', false, 'Waiting for credentials');
+await worker.resume(); // clears only this worker's note
+```
+
+Notes are optional, trimmed, and limited to 200 characters. Existing boolean
+`worker.pause(doNotWaitActive)` calls still work. Queue notes use the same
+Redis schema as `@queuebert/nest`. Worker notes are keyed by BullMQ worker ID,
+renewed every 30 seconds, expire from reporting after 90 seconds without a
+heartbeat, and are removed on resume/close. Monitoring stats expose them as
+`workerPauses[]`, separately from `paused` and `pause` (queue-wide state).
+Pausing one worker never changes the queue-wide paused flag. Worker notes
+describe a live worker pause, not a persistent instruction to pause a restarted
+worker. Calls made directly on the underlying BullMQ objects bypass this note
+lifecycle. Do not include secrets in operational notes.
 
 ## Import Path
 

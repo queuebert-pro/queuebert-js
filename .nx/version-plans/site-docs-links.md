@@ -2,4 +2,6 @@
 __default__: patch
 ---
 
-Link each package homepage and README to its guide on the Queuebert docs site.
+Improve npm package descriptions and keywords. Link to the issue tracker and
+package-specific guides, and clarify each package's purpose and installation in
+its README.

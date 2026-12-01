@@ -1,24 +1,27 @@
 # @queuebert/otel
 
-OpenTelemetry metrics and Queuebert snapshot helpers for BullMQ applications.
+Record OpenTelemetry metrics for BullMQ background jobs using your
+application's `Meter`. Collect job completion and failure counters,
+duration histograms, and observable queue gauges. Use the standalone
+metrics registry or the NestJS module at `@queuebert/otel/nest`.
 
-The package records counters, duration histograms, and observable queue gauges
-through an application-owned OpenTelemetry `Meter`. It does not start an SDK,
-choose an exporter, open a Prometheus endpoint, or install third-party BullMQ
-auto-instrumentation.
+Your application configures the OpenTelemetry SDK, exporter, and metric
+collection.
 
 [Read the OpenTelemetry guide.](https://www.queuebert.com/docs/node/opentelemetry)
 
 ## Installation
 
+Requires Node.js 24 and OpenTelemetry API 1.9 or later in the 1.x series.
+
 ```sh
-pnpm add @queuebert/otel @opentelemetry/api
+npm install @queuebert/otel '@opentelemetry/api@^1.9.0'
 ```
 
 Install the Nest peers when using the Nest integration:
 
 ```sh
-pnpm add @queuebert/otel @queuebert/nest @nestjs/bullmq @nestjs/common @nestjs/core bullmq @opentelemetry/api
+npm install @queuebert/otel @queuebert/nest @nestjs/bullmq@11 @nestjs/common@11 @nestjs/core@11 bullmq@5 '@opentelemetry/api@^1.9.0'
 ```
 
 Configure your OpenTelemetry SDK before importing application code, then pass

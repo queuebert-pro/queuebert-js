@@ -1,18 +1,22 @@
 # @queuebert/nest
 
-NestJS module for exposing Queuebert-compatible queue monitoring and queue
-management APIs for BullMQ queues.
+Expose a queue monitoring and management HTTP API for the BullMQ queues your
+NestJS app already owns.
 
-Use this package when your NestJS app already owns BullMQ queues and you want a
-Queuebert client to read stats, inspect queue health, pause/resume queues, clean
-old jobs, drain waiting jobs, or run queue/cache migrations.
+- Read queue counts and worker presence. Register processors to include job
+  duration and throughput stats.
+- Opt in to job inspection, retries, removal, and queue controls such as pausing
+  with a reason, resuming, cleaning old jobs, and draining waiting jobs.
+- Migrate jobs and registered caches between Redis deployments.
 
 [Read the NestJS integration guide.](https://www.queuebert.com/docs/node/nest)
 
 ## Installation
 
+Requires Node.js 24, NestJS 11, and BullMQ 5.
+
 ```sh
-pnpm add @queuebert/nest @nestjs/bullmq @nestjs/common @nestjs/core bullmq
+npm install @queuebert/nest @nestjs/bullmq@11 @nestjs/common@11 @nestjs/core@11 bullmq@5
 ```
 
 Your NestJS application should already install and initialize Nest's standard
@@ -22,7 +26,7 @@ Add `ioredis` when you use explicit Redis connection objects or multi-Redis
 migration configuration:
 
 ```sh
-pnpm add ioredis
+npm install ioredis@5
 ```
 
 ## Basic Usage
