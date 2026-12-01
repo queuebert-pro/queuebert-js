@@ -9,7 +9,7 @@ from BullMQ queues and workers without putting the integration inside
 ## Installation
 
 ```sh
-npm install @queuebert/bullmq @queuebert/nest @nestjs/bullmq @nestjs/common @nestjs/core bullmq
+pnpm add @queuebert/bullmq @queuebert/nest @nestjs/bullmq @nestjs/common @nestjs/core bullmq
 ```
 
 ## Exports

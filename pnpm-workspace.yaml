@@ -1,0 +1,13 @@
+packages:
+  - 'packages/*'
+
+allowBuilds:
+  '@nestjs/core': true
+  '@swc/core': true
+  msgpackr-extract: true
+  nx: true
+  unrs-resolver: true
+
+overrides:
+  axios: 1.19.0
+  'nx>brace-expansion': 5.0.9

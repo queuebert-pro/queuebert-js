@@ -51,7 +51,7 @@
   "scripts": {
     "clean": "node ../../scripts/clean-package.mjs",
     "build": "tsc -b tsconfig.lib.json",
-    "prepack": "npm run clean && npm run build"
+    "prepack": "corepack pnpm clean && corepack pnpm build"
   },
   "nx": {
     "name": "otel",

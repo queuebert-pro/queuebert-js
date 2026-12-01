@@ -10,7 +10,7 @@ old jobs, drain waiting jobs, or run queue/cache migrations.
 ## Installation
 
 ```sh
-npm install @queuebert/nest @nestjs/bullmq @nestjs/common @nestjs/core bullmq
+pnpm add @queuebert/nest @nestjs/bullmq @nestjs/common @nestjs/core bullmq
 ```
 
 Your NestJS application should already install and initialize Nest's standard
@@ -20,7 +20,7 @@ Add `ioredis` when you use explicit Redis connection objects or multi-Redis
 migration configuration:
 
 ```sh
-npm install ioredis
+pnpm add ioredis
 ```
 
 ## Basic Usage
