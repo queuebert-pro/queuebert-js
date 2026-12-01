@@ -7,6 +7,8 @@ Use this package when your NestJS app already owns BullMQ queues and you want a
 Queuebert client to read stats, inspect queue health, pause/resume queues, clean
 old jobs, drain waiting jobs, or run queue/cache migrations.
 
+[Read the NestJS integration guide.](https://www.queuebert.com/docs/node/nest)
+
 ## Installation
 
 ```sh

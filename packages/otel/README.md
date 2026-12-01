@@ -7,6 +7,8 @@ through an application-owned OpenTelemetry `Meter`. It does not start an SDK,
 choose an exporter, open a Prometheus endpoint, or install third-party BullMQ
 auto-instrumentation.
 
+[Read the OpenTelemetry guide.](https://www.queuebert.com/docs/node/opentelemetry)
+
 ## Installation
 
 ```sh

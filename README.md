@@ -4,6 +4,8 @@ Queuebert JS is the TypeScript package workspace for exposing BullMQ queue
 operations, queue statistics, migration controls, and OpenTelemetry helpers to
 Queuebert clients.
 
+[Get started with the Queuebert Node.js Quick Start.](https://www.queuebert.com/docs/node/quick-start)
+
 ## Packages
 
 | Package             | Purpose                                                                                                |

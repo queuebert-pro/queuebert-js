@@ -6,6 +6,8 @@ This package provides wrappers and base classes for collecting Queuebert stats
 from BullMQ queues and workers without putting the integration inside
 `@queuebert/nest`.
 
+[Read the BullMQ helpers guide.](https://www.queuebert.com/docs/node/bullmq)
+
 ## Pause notes
 
 ```ts

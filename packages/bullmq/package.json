@@ -3,6 +3,7 @@
   "version": "0.0.1",
   "description": "BullMQ queue, worker, processor, and stats helpers for Queuebert-aware applications.",
   "license": "MIT",
+  "homepage": "https://www.queuebert.com/docs/node/bullmq",
   "engines": {
     "node": ">=24.0.0 <25"
   },

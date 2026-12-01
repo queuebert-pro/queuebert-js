@@ -3,6 +3,7 @@
   "version": "0.0.1",
   "description": "NestJS module for Queuebert-compatible BullMQ queue monitoring and management APIs.",
   "license": "MIT",
+  "homepage": "https://www.queuebert.com/docs/node/nest",
   "engines": {
     "node": ">=24.0.0 <25"
   },
