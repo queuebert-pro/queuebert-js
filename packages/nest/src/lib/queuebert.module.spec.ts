@@ -53,7 +53,7 @@ describe('QueuebertModule', () => {
 
     expect(registry.get('@queuebert/nest')).toMatchObject({
       name: '@queuebert/nest',
-      version: '0.0.1',
+      version: (require('../../package.json') as { version: string }).version,
     });
   });
 

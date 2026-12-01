@@ -54,6 +54,11 @@
     },
     "version": {
       "preVersionCommand": "corepack pnpm build",
+      "preserveMatchingDependencyRanges": [
+        "dependencies",
+        "devDependencies",
+        "optionalDependencies"
+      ],
       "updateDependents": "always"
     },
     "changelog": {

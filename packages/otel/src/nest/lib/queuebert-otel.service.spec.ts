@@ -119,7 +119,9 @@ describe('QueuebertOTelService', () => {
 
       expect(integrationRegistry.has('@queuebert/otel/nest')).toBe(true);
       const integration = integrationRegistry.get('@queuebert/otel/nest');
-      expect(integration?.version).toBe('0.0.1');
+      expect(integration?.version).toBe(
+        (require('../../../package.json') as { version: string }).version,
+      );
       expect(integration?.description).toContain('OpenTelemetry');
     });
   });
