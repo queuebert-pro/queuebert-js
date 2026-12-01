@@ -29,16 +29,16 @@ identifier of `latest` is rejected.
 Create and commit a version plan with the pull request:
 
 ```sh
-npm run release:plan
+pnpm release:plan
 ```
 
 After the changes and version plan reach `main`, prepare the release locally:
 
 ```sh
 git pull --ff-only
-npm ci
-npm run release:check
-npx nx release --skip-publish
+pnpm install --frozen-lockfile
+pnpm release:check
+pnpm exec nx release --skip-publish
 git push origin main --follow-tags
 ```
 
@@ -61,7 +61,7 @@ exists.
 Start a prerelease using the desired semver bump and channel:
 
 ```sh
-npx nx release prepatch --preid next --skip-publish
+pnpm exec nx release prepatch --preid next --skip-publish
 git push origin main --follow-tags
 ```
 
@@ -69,7 +69,7 @@ Use `preminor` or `premajor` when appropriate. Increment an existing channel
 with:
 
 ```sh
-npx nx release prerelease --preid next --skip-publish
+pnpm exec nx release prerelease --preid next --skip-publish
 git push origin main --follow-tags
 ```
 
@@ -97,7 +97,7 @@ trusted publish succeeds, remove that secret and revoke the bootstrap token.
 Then set each package's publishing access to require two-factor authentication
 and disallow token-based publishing.
 
-The release job uses Node.js 24, npm 11, public package access, and provenance.
+The release job uses Node.js 24, pnpm 11, public package access, and provenance.
 It reruns the full release gate immediately before publishing.
 
 ## Manual recovery
@@ -108,6 +108,6 @@ selected. Branch-based manual runs are rejected.
 Resolve and validate a tag locally without publishing:
 
 ```sh
-npm run release:channel -- v0.0.1
-npm run release:publish:dry-run -- --tag latest --first-release
+pnpm release:channel v0.0.1
+pnpm release:publish:dry-run --tag latest --first-release
 ```

@@ -2,10 +2,10 @@
   "name": "@queuebert-js/source",
   "version": "0.0.0",
   "license": "MIT",
-  "packageManager": "npm@11.13.0",
+  "packageManager": "pnpm@11.24.0",
   "engines": {
     "node": ">=24.0.0 <25",
-    "npm": ">=10.0.0"
+    "pnpm": ">=11.24.0 <12"
   },
   "scripts": {
     "build": "nx run-many -t build --all",
@@ -18,28 +18,28 @@
     "test:coverage": "jest -c jest.config.cjs --coverage --runInBand --watchman=false",
     "test:release-channel": "node --test scripts/resolve-release-channel.spec.mjs",
     "test:redis": "node scripts/smoke-redis.mjs",
-    "test:yalc": "npm run build && node scripts/smoke-yalc.mjs",
-    "yalc:publish": "npm run build && node scripts/yalc-packages.mjs publish",
-    "yalc:push": "npm run build && node scripts/yalc-packages.mjs push",
-    "pack:check": "npm pack --dry-run --workspaces",
-    "audit:production": "npm audit --omit=dev",
-    "audit:tooling": "npm audit --audit-level=high",
+    "test:yalc": "corepack pnpm build && node scripts/smoke-yalc.mjs",
+    "yalc:publish": "corepack pnpm build && node scripts/yalc-packages.mjs publish",
+    "yalc:push": "corepack pnpm build && node scripts/yalc-packages.mjs push",
+    "pack:check": "corepack pnpm --filter './packages/*' pack --dry-run",
+    "audit:production": "corepack pnpm audit --prod",
+    "audit:tooling": "corepack pnpm audit --audit-level=high",
     "release:channel": "node scripts/resolve-release-channel.mjs",
     "release:plan": "nx release plan",
     "release:plan:check": "nx release plan:check",
     "release:publish:dry-run": "nx release publish --dry-run",
-    "release:check": "npm run format:check && npm run lint && npm run lint:scripts && npm run typecheck && npm run test:coverage && npm run test:release-channel && npm run build && npm run test:redis && npm run test:yalc && npm run pack:check && npm run audit:production && npm run audit:tooling"
+    "release:check": "corepack pnpm format:check && corepack pnpm lint && corepack pnpm lint:scripts && corepack pnpm typecheck && corepack pnpm test:coverage && corepack pnpm test:release-channel && corepack pnpm build && corepack pnpm test:redis && corepack pnpm test:yalc && corepack pnpm pack:check && corepack pnpm audit:production && corepack pnpm audit:tooling"
   },
   "private": true,
   "devDependencies": {
     "@eslint/js": "^9.8.0",
     "@nestjs/schematics": "^11.0.9",
     "@nestjs/testing": "^11.0.0",
-    "@nx/eslint": "^22.7.7",
-    "@nx/eslint-plugin": "^22.7.7",
-    "@nx/jest": "^22.7.7",
-    "@nx/js": "^22.7.7",
-    "@nx/nest": "^22.7.7",
+    "@nx/eslint": "22.7.10",
+    "@nx/eslint-plugin": "22.7.10",
+    "@nx/jest": "22.7.10",
+    "@nx/js": "22.7.10",
+    "@nx/nest": "22.7.10",
     "@opentelemetry/api": "^1.9.1",
     "@swc-node/register": "1.11.1",
     "@swc/core": "1.15.8",
@@ -53,7 +53,7 @@
     "jest-environment-node": "^30.0.2",
     "jest-util": "^30.0.2",
     "jsonc-eslint-parser": "^2.1.0",
-    "nx": "^22.7.7",
+    "nx": "22.7.10",
     "prettier": "~3.8.1",
     "ts-jest": "^29.4.0",
     "ts-node": "10.9.1",
@@ -63,24 +63,16 @@
     "verdaccio": "^6.10.0",
     "yalc": "1.0.0-pre.53"
   },
-  "workspaces": [
-    "packages/*"
-  ],
   "dependencies": {
     "@nestjs/bullmq": "^11.0.4",
     "@nestjs/common": "^11.0.0",
     "@nestjs/core": "^11.0.0",
     "@nestjs/platform-express": "^11.0.0",
+    "@queuebert/nest": "workspace:*",
     "bullmq": "^5.66.4",
     "ioredis": "^5.7.0",
     "reflect-metadata": "^0.1.13",
     "rxjs": "^7.8.0"
-  },
-  "overrides": {
-    "axios": "1.19.0",
-    "nx": {
-      "brace-expansion": "5.0.9"
-    }
   },
   "nx": {
     "includedScripts": [],

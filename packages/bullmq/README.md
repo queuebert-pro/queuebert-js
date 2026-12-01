@@ -9,7 +9,7 @@ from BullMQ queues and workers without putting the integration inside
 ## Installation
 
 ```sh
-npm install @queuebert/bullmq @queuebert/nest @nestjs/bullmq @nestjs/common @nestjs/core bullmq
+pnpm add @queuebert/bullmq @queuebert/nest @nestjs/bullmq @nestjs/common @nestjs/core bullmq
 ```
 
 ## Exports
@@ -104,6 +104,65 @@ export class EmailProcessor extends BaseQueueProcessor {
 }
 ```
 
+### Per-job hooks
+
+`onJobFailed` fires for every failed attempt, before the error is rethrown to
+BullMQ. It exists so consumers do not have to re-derive "will BullMQ retry
+this?" in each processor's catch block:
+
+```ts
+@Injectable()
+@Processor('emails')
+export class EmailProcessor extends BaseQueueProcessor {
+  protected override async onJobFailed(
+    job: Job,
+    error: unknown,
+    ctx: JobFailureContext,
+  ) {
+    if (!ctx.isFinalAttempt) return;
+
+    Sentry.captureException(error, {
+      tags: { queue: 'emails', jobName: job.name },
+      extra: { jobId: job.id, attempt: ctx.attempt, max: ctx.maxAttempts },
+    });
+  }
+}
+```
+
+`ctx.isFinalAttempt` mirrors BullMQ's own retry decision and covers all three
+reasons it declines a retry: the attempt ceiling is reached, the handler called
+`job.discard()`, or the error is an `UnrecoverableError`. `ctx.discarded` and
+`ctx.unrecoverable` report those last two individually.
+
+One caveat: a custom `backoffStrategy` returning `-1` also stops retries, and
+that cannot be known without running the strategy. If you use one, treat
+`isFinalAttempt` as a lower bound.
+
+`ctx.attempt` is 1-based and equals `attemptsMade + 1`, which is what BullMQ
+compares against `opts.attempts` — `attemptsMade` has not been incremented yet
+when your handler throws.
+
+The hook is awaited, so an async reporter can flush before the job is moved to
+failed. A hook that throws is logged and swallowed; the original job error is
+always the one rethrown. `onJobCompleted(job, result, ctx)` is available for
+symmetry.
+
+### Lifecycle events
+
+`QueuebertWorker` emits `job:failed` for every failed attempt and
+`job:retrying` additionally when BullMQ will try the job again. Both carry
+`attempt`, `maxAttempts` and `isFinalAttempt`, derived from the same logic as
+`onJobFailed`, so a listener never has to repeat BullMQ's retry arithmetic:
+
+```ts
+worker.on('job:failed', ({ jobId, error, isFinalAttempt }) => {
+  if (isFinalAttempt) Sentry.captureException(error, { extra: { jobId } });
+});
+```
+
+Note that `job:failed` fires on every attempt, so filter on `isFinalAttempt`
+rather than assuming it means the job is finished.
+
 Register that processor with `@queuebert/nest`:
 
 ```ts
@@ -118,6 +177,39 @@ QueuebertModule.forRoot({
   ],
 });
 ```
+
+### Worker stop reasons
+
+Every worker registers presence in Redis while it runs and records why it
+stopped when it goes, in the style of Laravel's `WorkerStopReason`, so the
+`/stats` endpoint from `@queuebert/nest` can report a live worker count per
+queue and explain the last exit. Nothing needs configuring.
+
+`BaseQueueProcessor` classifies a close from what it saw around it: a
+shutdown, a lost Redis connection, exhausted recovery, a recent worker error,
+or nothing it can name. Override `onWorkerStopped` to report it:
+
+```ts
+protected override onWorkerStopped(record: WorkerStopRecord) {
+  if (record.reason !== WorkerStopReason.Shutdown) {
+    Sentry.captureMessage(`Worker stopped: ${record.description}`);
+  }
+}
+```
+
+`QueuebertWorker` does the same, with `onStopped(listener)` and a `lastStop`
+getter. Use `shutdown()` rather than `close()` when the process is exiting so
+the stop is recorded as a shutdown; `QueuebertBullMQService` already does on
+module destroy.
+
+### Failure retention
+
+When configuring `removeOnFail`, prefer the time-based form
+(`{ age: seconds }`) over the volume-based one (`{ count: n }`) for any queue
+whose failures you intend to debug later: with `count`, a burst of failures
+evicts everything from before the burst, so a job id from a Sentry event or a
+log can point at a job that is already gone. See "Failure retention" in the
+`@queuebert/nest` README for the full reasoning and caveats.
 
 ## QueuebertBullMQService
 

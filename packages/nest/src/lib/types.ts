@@ -258,16 +258,131 @@ export interface JobTypesDiscovery {
 /**
  * Stats for a single queue
  */
+/**
+ * Summary of the most recent failure in a queue.
+ *
+ * Only present when the 'jobs' endpoint is enabled: `failedReason` is the same
+ * risk class as the job inspection endpoint, and 'stats' cannot be disabled,
+ * so it is not surfaced without that opt-in.
+ */
+export interface QueueLastFailure {
+  jobId: string;
+  name: string;
+  failedReason?: string;
+  /** When the job failed (ms since epoch) */
+  finishedOn?: number;
+}
+
+/**
+ * Why a worker stopped, chosen by the worker itself when it closes.
+ *
+ * Modelled on Laravel's `WorkerStopReason`, limited to the exits BullMQ
+ * can actually produce. A paused worker keeps running and never reports one.
+ */
+export enum WorkerStopReason {
+  /** The process is shutting down (module destroy, SIGTERM). */
+  Shutdown = 'shutdown',
+  /** Application code closed the worker. */
+  Closed = 'closed',
+  /** The Redis connection ended and the worker did not recover. */
+  LostConnection = 'lost_connection',
+  /** Automatic restart attempts were exhausted. */
+  RecoveryFailed = 'recovery_failed',
+  /** The worker closed shortly after reporting an error. */
+  Error = 'error',
+  /** The worker went away without saying why, e.g. a killed process. */
+  Unknown = 'unknown',
+}
+
+/**
+ * The last stop recorded for a queue's workers.
+ */
+export interface WorkerStopRecord {
+  workerId: string;
+  host?: string;
+  reason: WorkerStopReason;
+  /** One human sentence for the reason, shared by logs, the API and apps */
+  description: string;
+  /** When the worker stopped (ISO 8601) */
+  at: string;
+  jobsProcessed?: number;
+  lastJobAt?: string | null;
+}
+
+/**
+ * What a pause request may carry. Both fields are optional; an empty body
+ * pauses with no note.
+ */
+export interface PauseRequest {
+  /** Why the queue is paused, at most 200 characters. */
+  reason?: string;
+  /** When to resume automatically (ISO 8601), at most 7 days out. */
+  until?: string;
+}
+
+/**
+ * How the service is asked to pause: a request plus where it came from.
+ */
+export interface PauseOptions extends PauseRequest {
+  /**
+   * `api` for the HTTP endpoints, `migration` for the pauses a migration
+   * performs; programmatic callers may pass their own short token.
+   */
+  source?: string;
+}
+
+/**
+ * The note stored beside a queue's paused flag and reported in stats.
+ *
+ * Present only while the queue is paused and the note exists. A queue paused
+ * outside Queuebert reports `paused: true` with no note.
+ */
+export interface QueuePauseInfo {
+  reason?: string;
+  /** When the pause began (ISO 8601). */
+  pausedAt?: string;
+  /** When the queue resumes automatically (ISO 8601), when one was set. */
+  until?: string;
+  source?: string;
+}
+
+/**
+ * Worker presence for a queue: how many Queuebert workers are alive and why
+ * the last one stopped.
+ *
+ * Omitted from stats entirely when no Queuebert worker has ever registered
+ * on the queue, so "no workers" and "not reported" stay distinguishable.
+ */
+export interface QueueWorkersStats {
+  count: number;
+  lastStop?: WorkerStopRecord;
+}
+
 export interface SingleQueueStats {
   name: string;
   /** Redis instance ID this queue belongs to */
   redis: string;
   paused: boolean;
+  /** Why and since when the queue is paused, when a note was recorded. */
+  pause?: QueuePauseInfo;
   counts: QueueCounts;
   jobMetrics: QueueJobMetrics;
   throughput: ThroughputStats;
   /** Discovered job types in the queue */
   jobTypes?: JobTypesDiscovery;
+  /**
+   * The newest failure in the queue, or null when there are none.
+   *
+   * Omitted entirely unless the 'jobs' endpoint is enabled. Saves a dashboard
+   * a second request to answer "what failed last?", at the cost of one Redis
+   * round-trip per queue with a non-zero failed count.
+   */
+  lastFailure?: QueueLastFailure | null;
+  /**
+   * Live worker count and the last recorded stop, when Queuebert workers
+   * report presence on this queue. Absent otherwise.
+   */
+  workers?: QueueWorkersStats;
   custom?: Record<string, unknown>;
 }
 
@@ -328,6 +443,9 @@ export type QueuebertEndpoint =
   | 'resume' // POST /resume or /:queue/resume - resume queue(s)
   | 'clean' // POST /:queue/clean - remove old completed/failed jobs
   | 'drain' // POST /:queue/drain - remove all waiting jobs
+  | 'jobs' // GET /:queue/jobs - read-only job inspection (off by default)
+  | 'retry' // POST /:queue/jobs/:id/retry - move failed/completed jobs back to wait
+  | 'remove' // DELETE /:queue/jobs/:id - remove a single job
   | 'migrations'; // GET/POST /migrations - migrate jobs between queues/redis instances
 
 /**
@@ -345,11 +463,23 @@ export const ALL_OPTIONAL_ENDPOINTS: OptionalQueuebertEndpoint[] = [
   'resume',
   'clean',
   'drain',
+  'jobs',
+  'retry',
+  'remove',
   'migrations',
 ];
 
 /**
- * Read-only optional endpoints (safe to expose publicly)
+ * Read-only optional endpoints (safe to expose publicly).
+ *
+ * This doubles as the default when `endpoints` is not configured, so anything
+ * added here is enabled for every existing consumer on upgrade.
+ *
+ * 'jobs' is deliberately excluded even though it is read-only: 'metrics'
+ * exposes aggregates, whereas 'jobs' exposes per-job identifiers, failure
+ * reasons and stack traces. Those are not the same risk class, so job
+ * inspection must be opted into explicitly. 'retry' and 'remove' mutate and so
+ * are excluded for the usual reason.
  */
 export const READONLY_OPTIONAL_ENDPOINTS: OptionalQueuebertEndpoint[] = [
   'metrics',
@@ -363,10 +493,32 @@ export interface QueuebertCapabilities {
   endpoints: QueuebertEndpoint[];
   /** Whether pause/resume operations are available */
   canPause: boolean;
+  /**
+   * Whether the pause endpoints accept a JSON body with a `reason` and report
+   * it in stats. Absent on older servers, so compare explicitly.
+   */
+  canPauseWithReason: boolean;
+  /**
+   * Whether a pause may carry an `until` that the server honours by resuming
+   * the queue itself. Absent on older servers, so compare explicitly.
+   */
+  canPauseUntil: boolean;
   /** Whether clean operation is available */
   canClean: boolean;
   /** Whether drain operation is available */
   canDrain: boolean;
+  /** Whether read-only job inspection is available */
+  canInspectJobs: boolean;
+  /**
+   * Whether job inspection responses include raw payloads (`data`) and handler
+   * return values. False means those fields are withheld, not that they are
+   * empty.
+   */
+  canInspectJobData: boolean;
+  /** Whether failed/completed jobs can be moved back to wait */
+  canRetryJobs: boolean;
+  /** Whether individual jobs can be removed */
+  canRemoveJobs: boolean;
   /** Whether migration operations are available */
   canMigrate: boolean;
   /** Whether cache migration operations are available */
@@ -448,7 +600,10 @@ export interface DrainResult {
  */
 export interface StatusResult {
   status: 'paused' | 'resumed';
+  /** The stored reason, after trimming, when the pause carried one. */
   reason?: string;
+  /** The stored auto-resume time, when the pause carried one. */
+  until?: string;
   queues?: string[];
   timestamp: string;
 }
@@ -569,6 +724,10 @@ export interface QueuebertModuleOptions {
    * endpoints: ['metrics']
    *
    * @example
+   * // Add read-only job inspection for debugging failed jobs
+   * endpoints: ['metrics', 'jobs']
+   *
+   * @example
    * // Full control except drain
    * endpoints: ['metrics', 'pause', 'resume', 'clean']
    */
@@ -614,13 +773,36 @@ export interface QueuebertModuleOptions {
   };
 
   /**
-   * Include raw BullMQ job payloads in migration preview sampleJobs.
+   * Include raw BullMQ job payloads (`data`) and handler return values
+   * (`returnvalue`) in job inspection responses and migration preview
+   * sampleJobs.
    *
    * Disabled by default because job data commonly contains sensitive
-   * application-specific values. Migration execution still copies original job
-   * data by reading each job directly from BullMQ.
+   * application-specific values. Migration execution is unaffected either way:
+   * it copies original job data by reading each job directly from BullMQ.
+   */
+  includeJobData?: boolean;
+
+  /**
+   * @deprecated Use `includeJobData`, which governs both job inspection and
+   * migration preview. Retained as an alias so existing configuration keeps
+   * working; `includeJobData` wins when both are set.
    */
   includeJobDataInMigrationPreview?: boolean;
+
+  /**
+   * Optional hook to scrub job info before it leaves the API.
+   *
+   * Runs on every job returned by the 'jobs' endpoint and by migration
+   * preview, after the `includeJobData` tier has been applied. Use it to run
+   * an application-specific scrubber over `failedReason`, `stacktrace` or an
+   * opted-in `data` payload.
+   *
+   * The hook must be synchronous and should not throw. If it does throw, the
+   * job is reduced to its identity fields (`id`, `name`, `state`) rather than
+   * being returned unscrubbed.
+   */
+  jobRedaction?: (info: JobInfo) => JobInfo;
 }
 
 /**
@@ -656,28 +838,248 @@ export interface RateSample {
 }
 
 /**
+ * Job states that can be listed through the job inspection endpoint.
+ *
+ * These map one-to-one onto BullMQ's own per-state getters. Note that BullMQ
+ * orders each state differently: 'completed' and 'failed' come back
+ * newest-first, every other state oldest-first. Pagination via start/end
+ * follows whatever order BullMQ uses for the requested state.
+ */
+export type InspectableJobState =
+  | 'waiting'
+  | 'waiting-children'
+  | 'active'
+  | 'delayed'
+  | 'prioritized'
+  | 'completed'
+  | 'failed';
+
+/**
+ * All states accepted by the job inspection endpoint
+ */
+export const INSPECTABLE_JOB_STATES: InspectableJobState[] = [
+  'waiting',
+  'waiting-children',
+  'active',
+  'delayed',
+  'prioritized',
+  'completed',
+  'failed',
+];
+
+/**
  * Job state for migration operations
  */
 export type MigrationJobState = 'waiting' | 'delayed' | 'failed';
 
 /**
- * Individual job info for migration preview
+ * A single job as reported by job inspection and migration preview.
+ *
+ * Privacy tiers:
+ * - Identity, timing and attempt fields are always present.
+ * - `failedReason` and `stacktrace` are present when BullMQ has them; enabling
+ *   the 'jobs' endpoint is itself the opt-in for those.
+ * - `data` and `returnvalue` are withheld unless `includeJobData` is set.
  */
-export interface MigrationJobInfo {
+export interface JobInfo {
   id: string;
   name: string;
   /**
-   * Job payload. Redacted from migration previews by default because job data
-   * often contains application PII or secrets.
+   * The state the job was read from. 'unknown' is only possible from the
+   * single-job route, where BullMQ reports the state it resolved.
+   */
+  state: InspectableJobState | 'unknown';
+  /** When the job was created (ms since epoch) */
+  timestamp?: number;
+  /** When the job was picked up by a worker (ms since epoch) */
+  processedOn?: number;
+  /** When the job completed or failed (ms since epoch) */
+  finishedOn?: number;
+  /**
+   * Attempts BullMQ has recorded as failed. During a failure this still holds
+   * the count *before* the current attempt; see `maxAttempts`.
+   */
+  attemptsMade?: number;
+  /** Configured attempt ceiling (`opts.attempts`), defaulting to 1 */
+  maxAttempts?: number;
+  /** Failure reason recorded by BullMQ */
+  failedReason?: string;
+  /** Stack traces recorded by BullMQ, one entry per failed attempt */
+  stacktrace?: string[];
+  /** Progress reported by the handler */
+  progress?: unknown;
+  /** Configured delay in ms */
+  delay?: number;
+  /**
+   * Job payload. Withheld unless `includeJobData` is set, because job data
+   * commonly contains application PII or secrets.
    */
   data?: unknown;
+  /**
+   * Handler return value. Withheld unless `includeJobData` is set, for the
+   * same reason as `data`.
+   */
+  returnvalue?: unknown;
+}
+
+/**
+ * Options for listing jobs from a queue
+ */
+export interface ListJobsOptions {
+  /** State to read from (default: 'failed') */
+  state?: InspectableJobState;
+  /**
+   * Only return jobs whose name matches. Applied *after* the start/end window
+   * is read from Redis, so it filters within the page rather than across the
+   * whole state.
+   */
+  jobType?: string;
+  /** Zero-based inclusive start index (default: 0) */
+  start?: number;
+  /** Zero-based inclusive end index, -1 for all (default: -1) */
+  end?: number;
+}
+
+/**
+ * Individual job info for migration preview
+ */
+export interface MigrationJobInfo extends JobInfo {
   state: MigrationJobState;
   /** For delayed jobs, the remaining delay in ms */
   remainingDelayMs?: number;
-  /** Number of attempts made (for failed jobs) */
+}
+
+/**
+ * Paginated response for GET /:queue/jobs
+ */
+export interface JobListResult {
+  /** Queue this page was read from (the configured stats key) */
+  queue: string;
+  /** State the jobs were read from */
+  state: InspectableJobState;
+  jobs: JobInfo[];
+  /**
+   * Total jobs in this state for the queue. This counts the whole state and
+   * therefore ignores `jobType` — see `jobTypeFilter`.
+   */
+  total: number;
+  /** Zero-based inclusive start index of this page */
+  start: number;
+  /** Zero-based inclusive end index of this page */
+  end: number;
+  /**
+   * Set when a jobType filter was applied. While present, `jobs` has been
+   * filtered within this page only and `total` does not reflect the filter, so
+   * `jobs.length` can be smaller than the page size without the page being the
+   * last one.
+   */
+  jobTypeFilter?: string;
+  timestamp: string;
+}
+
+/**
+ * States a job can be retried from. Mirrors BullMQ's `FinishedStatus`: only a
+ * job that has finished can be moved back to wait.
+ */
+export type RetryableJobState = 'failed' | 'completed';
+
+/**
+ * All states accepted by the retry endpoints
+ */
+export const RETRYABLE_JOB_STATES: RetryableJobState[] = [
+  'failed',
+  'completed',
+];
+
+/**
+ * Outcome of a single-job control action.
+ *
+ * Modelled as a discriminated union rather than thrown errors so the service
+ * stays free of HTTP concerns; the controller maps 'not-found' to 404 and
+ * 'conflict' to 409.
+ */
+export type JobControlOutcome<T> =
+  | { status: 'ok'; result: T }
+  | { status: 'not-found'; message: string }
+  | {
+      status: 'conflict';
+      message: string;
+      /** The job's state at the time of the attempt, when it was resolved */
+      state?: InspectableJobState | 'unknown';
+    };
+
+/**
+ * Result of POST /:queue/jobs/:jobId/retry
+ */
+export interface JobRetryResult {
+  queue: string;
+  jobId: string;
+  name: string;
+  /** State the job was moved back to wait from */
+  retriedFrom: RetryableJobState;
+  /**
+   * Attempts BullMQ had recorded before the retry. Unless `resetAttempts` was
+   * requested this is preserved, so a job that exhausted its attempts gets one
+   * further run rather than a fresh budget.
+   */
   attemptsMade?: number;
-  /** Failure reason (for failed jobs) */
-  failedReason?: string;
+  /** Whether the attempt counters were reset as part of this retry */
+  resetAttempts: boolean;
+  timestamp: string;
+}
+
+/**
+ * A single job that could not be retried during a bulk retry
+ */
+export interface JobRetryFailure {
+  jobId: string;
+  name: string;
+  message: string;
+}
+
+/**
+ * Result of POST /:queue/jobs/retry
+ */
+export interface JobBulkRetryResult {
+  queue: string;
+  state: RetryableJobState;
+  /** The cap applied to this request */
+  limit: number;
+  /** How many jobs in the bounded page were eligible after filtering */
+  examined: number;
+  /** How many were moved back to wait */
+  retried: number;
+  /** How many could not be retried */
+  failed: number;
+  /** Details for the first few failures; `failed` is the full count */
+  failures: JobRetryFailure[];
+  /**
+   * Set when a jobType filter was applied. As with listing, the filter applies
+   * within the bounded page rather than across the whole state.
+   */
+  jobTypeFilter?: string;
+  timestamp: string;
+}
+
+/**
+ * Result of DELETE /:queue/jobs/:jobId
+ */
+export interface JobRemoveResult {
+  queue: string;
+  jobId: string;
+  name: string;
+  /** State the job was in when it was removed */
+  removedFrom: InspectableJobState | 'unknown';
+  timestamp: string;
+}
+
+/**
+ * A single job response for GET /:queue/jobs/:jobId
+ */
+export interface JobDetailResult {
+  queue: string;
+  job: JobInfo;
+  timestamp: string;
 }
 
 /**

@@ -2,12 +2,22 @@ import { WorkerHost } from '@nestjs/bullmq';
 import { Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { Job, Worker } from 'bullmq';
 
-import type {
-  QueuebertProcessor,
-  QueuebertProcessorStats,
-  QueuebertCacheConfig,
+import {
+  classifyWorkerStop,
+  describeWorkerStopReason,
+  WorkerPresence,
+  WorkerStopReason,
+  type QueuebertProcessor,
+  type QueuebertProcessorStats,
+  type QueuebertCacheConfig,
+  type WorkerStopRecord,
 } from '@queuebert/nest';
 
+import {
+  resolveRetryOutcome,
+  trackDiscard,
+  type RetryOutcome,
+} from './retry-outcome';
 import { DurationStatsCollector } from './stats-collector';
 
 const STATS_LOG_INTERVAL = 30000; // Log stats every 30 seconds
@@ -44,6 +54,25 @@ export interface BaseQueueProcessorOptions {
 }
 
 /**
+ * Context passed to `onJobFailed` describing where the failure sits in the
+ * job's retry lifecycle.
+ */
+export interface JobFailureContext extends RetryOutcome {
+  /** Wall-clock ms spent in `processJob()` for this attempt */
+  durationMs: number;
+}
+
+/**
+ * Context passed to `onJobCompleted`.
+ */
+export interface JobCompletionContext {
+  /** 1-based number of the attempt that succeeded */
+  attempt: number;
+  /** Wall-clock ms spent in `processJob()` for this attempt */
+  durationMs: number;
+}
+
+/**
  * Abstract base class for BullMQ queue processors that integrates with Queuebert.
  *
  * Provides out-of-the-box:
@@ -61,6 +90,8 @@ export interface BaseQueueProcessorOptions {
  * Subclasses may override:
  * - onProcessorInit()    — run custom init logic (cache setup, queue resume, etc.)
  * - onProcessorDestroy() — run custom cleanup (cache teardown, etc.)
+ * - onJobFailed()        — report a single job's failure (e.g. Sentry)
+ * - onJobCompleted()     — observe a single job's success
  * - getCustomStats()     — add domain-specific metrics to getProcessorStats()
  * - getCustomLogLines()  — append custom lines to the periodic heartbeat log
  * - getCacheConfigs()    — expose caches to Queuebert for management
@@ -99,6 +130,9 @@ export abstract class BaseQueueProcessor
   private readonly restartDelay: number;
   private isShuttingDown = false;
   private lastWorkerCloseTime: Date | null = null;
+  private lastWorkerErrorAt: number | null = null;
+  private lastWorkerStop: WorkerStopRecord | null = null;
+  private presence: WorkerPresence | null = null;
   protected redisConnectionStatus:
     | 'connected'
     | 'disconnected'
@@ -152,6 +186,9 @@ export abstract class BaseQueueProcessor
     await this.setupRedisConnectionListeners();
     await this.setupWorkerEventListeners();
 
+    // Announce this worker so stats can count it and explain its exit
+    await this.startWorkerPresence();
+
     // Start periodic heartbeat
     this.statsLogInterval = setInterval(() => {
       void this.logStatsSafely();
@@ -171,6 +208,10 @@ export abstract class BaseQueueProcessor
       clearTimeout(this.workerRecoveryTimer);
       this.workerRecoveryTimer = null;
     }
+
+    // A worker that already stopped for a better reason keeps that reason;
+    // this only records the orderly case.
+    await this.recordWorkerStop(WorkerStopReason.Shutdown);
 
     // Let subclass clean up (cache teardown, etc.)
     await this.onProcessorDestroy();
@@ -283,6 +324,55 @@ export abstract class BaseQueueProcessor
     );
   }
 
+  /**
+   * Called once a stop has been recorded for this worker, with the same
+   * record that was written to Redis. Override to report it (e.g., Sentry).
+   *
+   * Awaited, and a hook that throws is logged and swallowed.
+   */
+  protected onWorkerStopped(record: WorkerStopRecord): void | Promise<void> {
+    void record;
+  }
+
+  /**
+   * Called when a single job attempt fails, before the error is rethrown to
+   * BullMQ. Override to add per-job error reporting (e.g., Sentry).
+   *
+   * `ctx.isFinalAttempt` saves every consumer from re-deriving "will BullMQ
+   * retry this?" in their own catch block — gate your reporting on it to avoid
+   * an event per attempt.
+   *
+   * Awaited, so an async reporter can flush before the job is moved to failed.
+   * A hook that throws is logged and swallowed; the original job error is
+   * always the one rethrown.
+   */
+  protected onJobFailed(
+    job: Job,
+    error: unknown,
+    ctx: JobFailureContext,
+  ): void | Promise<void> {
+    void job;
+    void error;
+    void ctx;
+  }
+
+  /**
+   * Called when a single job attempt succeeds, after stats are recorded and
+   * before the result is returned to BullMQ. Provided for symmetry with
+   * `onJobFailed`.
+   *
+   * Awaited, and a hook that throws is logged and swallowed.
+   */
+  protected onJobCompleted(
+    job: Job,
+    result: unknown,
+    ctx: JobCompletionContext,
+  ): void | Promise<void> {
+    void job;
+    void result;
+    void ctx;
+  }
+
   // ---------------------------------------------------------------------------
   // Abstract: subclasses implement their job handling here
   // ---------------------------------------------------------------------------
@@ -302,6 +392,9 @@ export abstract class BaseQueueProcessor
     this.jobsProcessed++;
     this.lastJobTime = new Date();
 
+    // BullMQ keeps the discard flag private, so observe the call instead.
+    const discardTracker = trackDiscard(job);
+
     try {
       const result = await this.processJob(job);
 
@@ -311,6 +404,13 @@ export abstract class BaseQueueProcessor
       this.jobsCompleted++;
       this.statsWindow.jobsCompletedInWindow++;
 
+      await this.runJobHook('onJobCompleted', () =>
+        this.onJobCompleted(job, result, {
+          attempt: (job.attemptsMade ?? 0) + 1,
+          durationMs: duration,
+        }),
+      );
+
       return result;
     } catch (error) {
       const duration = Date.now() - startTime;
@@ -318,7 +418,35 @@ export abstract class BaseQueueProcessor
 
       this.jobsFailed++;
 
+      const ctx: JobFailureContext = {
+        ...resolveRetryOutcome(job, error, discardTracker.wasDiscarded()),
+        durationMs: duration,
+      };
+      await this.runJobHook('onJobFailed', () =>
+        this.onJobFailed(job, error, ctx),
+      );
+
       throw error;
+    } finally {
+      discardTracker.restore();
+    }
+  }
+
+  /**
+   * Run a per-job hook without letting it affect job processing.
+   */
+  private async runJobHook(
+    name: string,
+    run: () => void | Promise<void>,
+  ): Promise<void> {
+    try {
+      await run();
+    } catch (error) {
+      this.logger.error(
+        `${name} hook threw: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
     }
   }
 
@@ -386,6 +514,7 @@ export abstract class BaseQueueProcessor
           redisStatus: this.redisConnectionStatus,
           restartAttempts: this.workerRestartAttempts,
           lastCloseTime: this.lastWorkerCloseTime?.toISOString() || null,
+          lastStopReason: this.lastWorkerStop?.reason ?? null,
         },
       },
     };
@@ -465,6 +594,7 @@ export abstract class BaseQueueProcessor
     }
 
     worker.on('error', (err: Error) => {
+      this.lastWorkerErrorAt = Date.now();
       this.onWorkerError(err);
     });
 
@@ -487,7 +617,15 @@ export abstract class BaseQueueProcessor
 
     worker.on('closed', () => {
       this.lastWorkerCloseTime = new Date();
-      this.logger.error('Worker closed - no longer processing jobs');
+      const reason = classifyWorkerStop({
+        shuttingDown: this.isShuttingDown,
+        connectionLost: this.redisConnectionStatus === 'disconnected',
+        lastErrorAt: this.lastWorkerErrorAt,
+      });
+      this.logger.error(
+        `Worker closed (${describeWorkerStopReason(reason)}) - no longer processing jobs`,
+      );
+      void this.recordWorkerStop(reason);
 
       if (!this.isShuttingDown) {
         this.attemptWorkerRecovery();
@@ -512,6 +650,9 @@ export abstract class BaseQueueProcessor
     this.workerRestartAttempts++;
 
     if (this.workerRestartAttempts > this.maxRestartAttempts) {
+      // The final verdict on this worker, replacing the reason its close
+      // event recorded.
+      void this.recordWorkerStop(WorkerStopReason.RecoveryFailed, true);
       this.onWorkerRecoveryExhausted();
       return;
     }
@@ -549,6 +690,7 @@ export abstract class BaseQueueProcessor
         await worker.run();
         this.logger.log('Worker restarted successfully');
         this.workerRestartAttempts = 0;
+        await this.startWorkerPresence();
       } catch (err) {
         this.logger.error(`Worker restart failed: ${err}`);
         this.onWorkerError(err as Error);
@@ -556,6 +698,56 @@ export abstract class BaseQueueProcessor
       }
     }, cappedDelay);
     this.workerRecoveryTimer.unref();
+  }
+
+  // ---------------------------------------------------------------------------
+  // Worker presence and stop reasons
+  // ---------------------------------------------------------------------------
+
+  /**
+   * Register (or re-register, after recovery) this worker as live.
+   */
+  private async startWorkerPresence(): Promise<void> {
+    if (!this.presence) {
+      const worker = this.getWorkerOrNull();
+      this.presence = new WorkerPresence({
+        queueName: this.queueName,
+        prefix: worker?.opts?.prefix,
+        getClient: () => this.getRedisClient(),
+        counters: () => ({
+          jobsProcessed: this.jobsProcessed,
+          lastJobAt: this.lastJobTime?.toISOString() ?? null,
+        }),
+        onError: (error) => {
+          this.logger.warn(`Failed to write worker presence: ${error}`);
+        },
+      });
+    }
+    await this.presence.start();
+  }
+
+  /**
+   * Record why the worker stopped, once per stop unless `replace` asks for a
+   * later, more final verdict.
+   */
+  private async recordWorkerStop(
+    reason: WorkerStopReason,
+    replace = false,
+  ): Promise<void> {
+    const record = await this.presence?.recordStop(reason, { replace });
+    if (!record) return;
+
+    this.lastWorkerStop = record;
+    await this.runJobHook('onWorkerStopped', () =>
+      this.onWorkerStopped(record),
+    );
+  }
+
+  /**
+   * The last stop recorded for this worker in this process, if any.
+   */
+  getLastWorkerStop(): WorkerStopRecord | null {
+    return this.lastWorkerStop;
   }
 
   // ---------------------------------------------------------------------------

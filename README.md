@@ -16,9 +16,9 @@ The packages are intentionally separate npm packages. Install only the pieces
 your service needs.
 
 ```sh
-npm install @queuebert/nest
-npm install @queuebert/bullmq
-npm install @queuebert/otel
+pnpm add @queuebert/nest
+pnpm add @queuebert/bullmq
+pnpm add @queuebert/otel
 ```
 
 ## Package Layout
@@ -42,47 +42,47 @@ import { QueuebertOTelModule } from '@queuebert/otel/nest';
 ## Development
 
 Use Node.js 24.18.0 (the repository includes `.nvmrc` and `.node-version`)
-with npm 11.13.0.
+with pnpm 11.24.0.
 
 Install dependencies from the workspace root:
 
 ```sh
-npm install
+pnpm install
 ```
 
 Build packages in dependency order:
 
 ```sh
-npx tsc -p packages/nest/tsconfig.lib.json
-npx tsc -p packages/bullmq/tsconfig.lib.json
-npx tsc -p packages/otel/tsconfig.lib.json
+pnpm exec tsc -p packages/nest/tsconfig.lib.json
+pnpm exec tsc -p packages/bullmq/tsconfig.lib.json
+pnpm exec tsc -p packages/otel/tsconfig.lib.json
 ```
 
 Run tests:
 
 ```sh
-npx jest --config packages/nest/jest.config.cjs --runInBand --no-watchman
-npx jest --config packages/bullmq/jest.config.cjs --runInBand --no-watchman
-npx jest --config packages/otel/jest.config.cjs --runInBand --no-watchman
+pnpm exec jest --config packages/nest/jest.config.cjs --runInBand --no-watchman
+pnpm exec jest --config packages/bullmq/jest.config.cjs --runInBand --no-watchman
+pnpm exec jest --config packages/otel/jest.config.cjs --runInBand --no-watchman
 ```
 
 With a local Redis server running, exercise the real BullMQ migration path:
 
 ```sh
-npm run test:redis
+pnpm test:redis
 ```
 
 Run lint before publishing:
 
 ```sh
-npx nx run-many -t lint --all
+pnpm exec nx run-many -t lint --all
 ```
 
 Run the complete release gate with Redis available at
 `QUEUEBERT_REDIS_URL` (defaults to `redis://127.0.0.1:6379`):
 
 ```sh
-npm run release:check
+pnpm release:check
 ```
 
 ## Test packages locally with yalc
@@ -90,7 +90,7 @@ npm run release:check
 Build all three packages and publish them to the local yalc store:
 
 ```sh
-npm run yalc:publish
+pnpm yalc:publish
 ```
 
 Then add them to a local consumer:
@@ -103,7 +103,7 @@ After making library changes, rebuild and push the updated packages to every
 linked consumer:
 
 ```sh
-npm run yalc:push
+pnpm yalc:push
 ```
 
 The packages are published in dependency order: `@queuebert/nest`,
@@ -113,15 +113,15 @@ Run the automated yalc smoke test to publish into an isolated local store and
 verify both ESM and CommonJS consumers:
 
 ```sh
-npm run test:yalc
+pnpm test:yalc
 ```
 
 Check package contents before publishing:
 
 ```sh
-npm pack --dry-run --workspace @queuebert/nest
-npm pack --dry-run --workspace @queuebert/bullmq
-npm pack --dry-run --workspace @queuebert/otel
+pnpm --filter @queuebert/nest pack --dry-run
+pnpm --filter @queuebert/bullmq pack --dry-run
+pnpm --filter @queuebert/otel pack --dry-run
 ```
 
 ## Publishing Notes

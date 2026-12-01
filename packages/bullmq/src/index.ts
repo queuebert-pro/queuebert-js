@@ -17,7 +17,16 @@ export type {
   QueuebertQueueInterface,
   QueuebertBullMQModuleOptions,
   QueuebertBullMQModuleAsyncOptions,
+  WorkerStopListener,
 } from './lib/types';
+
+// Worker stop reasons, shared with @queuebert/nest which reports them
+export {
+  WorkerStopReason,
+  describeWorkerStopReason,
+  classifyWorkerStop,
+} from '@queuebert/nest';
+export type { WorkerStopRecord, QueueWorkersStats } from '@queuebert/nest';
 
 // Injection tokens
 export {
@@ -33,9 +42,21 @@ export {
   GlobalStatsCollector,
 } from './lib/stats-collector';
 
+// Retry lifecycle helpers
+export {
+  isUnrecoverableError,
+  resolveRetryOutcome,
+  trackDiscard,
+} from './lib/retry-outcome';
+export type { RetryOutcome } from './lib/retry-outcome';
+
 // Base processor class
 export { BaseQueueProcessor } from './lib/base-queue-processor';
-export type { BaseQueueProcessorOptions } from './lib/base-queue-processor';
+export type {
+  BaseQueueProcessorOptions,
+  JobFailureContext,
+  JobCompletionContext,
+} from './lib/base-queue-processor';
 
 // Adapter for @queuebert/nest integration
 export type { QueueContext } from './lib/queuebert-processor-adapter';
