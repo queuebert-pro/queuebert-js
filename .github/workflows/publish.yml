@@ -73,7 +73,7 @@ jobs:
 
       - name: Resolve release channel
         id: release
-        run: pnpm release:channel -- "${GITHUB_REF_NAME}"
+        run: pnpm release:channel "${GITHUB_REF_NAME}"
 
       - name: Verify release
         run: pnpm release:check
