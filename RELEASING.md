@@ -108,6 +108,6 @@ selected. Branch-based manual runs are rejected.
 Resolve and validate a tag locally without publishing:
 
 ```sh
-pnpm release:channel -- v0.0.1
-pnpm release:publish:dry-run -- --tag latest --first-release
+pnpm release:channel v0.0.1
+pnpm release:publish:dry-run --tag latest --first-release
 ```
