@@ -134,9 +134,7 @@ export abstract class BaseQueueProcessor
   private lastWorkerStop: WorkerStopRecord | null = null;
   private presence: WorkerPresence | null = null;
   protected redisConnectionStatus:
-    | 'connected'
-    | 'disconnected'
-    | 'reconnecting' = 'connected';
+    'connected' | 'disconnected' | 'reconnecting' = 'connected';
 
   // Job stats
   private jobsProcessed = 0;

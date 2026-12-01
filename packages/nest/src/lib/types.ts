@@ -183,11 +183,7 @@ export interface QueueCounts {
  * Performance trend indicator
  */
 export type PerformanceTrend =
-  | 'catching_up'
-  | 'falling_behind'
-  | 'stable'
-  | 'idle'
-  | 'paused';
+  'catching_up' | 'falling_behind' | 'stable' | 'idle' | 'paused';
 
 /**
  * Health status indicator
@@ -1183,12 +1179,7 @@ export interface MigrationParams {
  * Migration execution status
  */
 export type MigrationStatusType =
-  | 'pending'
-  | 'running'
-  | 'paused'
-  | 'completed'
-  | 'failed'
-  | 'cancelled';
+  'pending' | 'running' | 'paused' | 'completed' | 'failed' | 'cancelled';
 
 /**
  * Migration progress information
