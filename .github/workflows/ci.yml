@@ -37,9 +37,11 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - name: Check version plan
         if: github.event_name == 'pull_request'
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           if [[ -n "$(git tag --list 'v*')" ]]; then
-            pnpm release:plan:check
+            pnpm release:plan:check --base "$PR_BASE_SHA" --head HEAD
           else
             echo "Skipping version-plan enforcement until the initial release tag exists."
           fi
