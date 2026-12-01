@@ -402,7 +402,7 @@ describe('QueuebertBullMQService', () => {
 
       await service.pauseWorker('test-queue', true);
 
-      expect(worker.pause).toHaveBeenCalledWith(true);
+      expect(worker.pause).toHaveBeenCalledWith(true, undefined);
     });
 
     it('should do nothing for non-existent worker', async () => {

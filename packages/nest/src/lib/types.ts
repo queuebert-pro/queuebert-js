@@ -365,6 +365,8 @@ export interface SingleQueueStats {
   paused: boolean;
   /** Why and since when the queue is paused, when a note was recorded. */
   pause?: QueuePauseInfo;
+  /** Pauses on individual workers, independent of queue-wide pause state. */
+  workerPauses?: import('./pause').WorkerPauseInfo[];
   counts: QueueCounts;
   jobMetrics: QueueJobMetrics;
   throughput: ThroughputStats;
@@ -497,12 +499,12 @@ export interface QueuebertCapabilities {
    * Whether the pause endpoints accept a JSON body with a `reason` and report
    * it in stats. Absent on older servers, so compare explicitly.
    */
-  canPauseWithReason: boolean;
+  canPauseWithReason?: boolean;
   /**
    * Whether a pause may carry an `until` that the server honours by resuming
    * the queue itself. Absent on older servers, so compare explicitly.
    */
-  canPauseUntil: boolean;
+  canPauseUntil?: boolean;
   /** Whether clean operation is available */
   canClean: boolean;
   /** Whether drain operation is available */

@@ -429,21 +429,15 @@ describe('QueuebertService', () => {
     });
   });
 
-  describe('Redis key generation', () => {
-    it('should generate correct pause reason key', () => {
-      const key = (service as any).getPauseReasonKey('my-queue');
-      expect(key).toBe('bull:my-queue:pause-reason');
-    });
-  });
-
   describe('pause notes', () => {
     function createPausableQueue(
       name: string,
       paused = false,
       stored: string | null = null,
+      prefix = 'bull',
     ) {
       const store = new Map<string, string>();
-      if (stored) store.set(`bull:${name}:pause-reason`, stored);
+      if (stored) store.set(`${prefix}:${name}:pause-reason`, stored);
       const client = {
         get: jest.fn(async (key: string) => store.get(key) ?? null),
         set: jest.fn(async (key: string, value: string) => {
@@ -458,6 +452,7 @@ describe('QueuebertService', () => {
       let isPaused = paused;
       const queue = {
         name,
+        toKey: (suffix: string) => `${prefix}:${name}:${suffix}`,
         client: Promise.resolve(client),
         isPaused: jest.fn(async () => isPaused),
         pause: jest.fn(async () => {
@@ -480,7 +475,7 @@ describe('QueuebertService', () => {
       );
 
       expect(queue.pause).toHaveBeenCalledTimes(1);
-      const note = JSON.parse(store.get('bull:emails:pause-reason') ?? '{}');
+      const note = JSON.parse(store.get('bull:emails:queuebert:pause') ?? '{}');
       expect(note).toEqual({
         reason: 'Deploy',
         pausedAt: expect.any(String),
@@ -500,7 +495,7 @@ describe('QueuebertService', () => {
 
       const result = await service.pauseQueue(queue as never);
 
-      const note = JSON.parse(store.get('bull:emails:pause-reason') ?? '{}');
+      const note = JSON.parse(store.get('bull:emails:queuebert:pause') ?? '{}');
       expect(note).toEqual({ pausedAt: expect.any(String), source: 'api' });
       expect(result).not.toHaveProperty('reason');
     });
@@ -518,13 +513,13 @@ describe('QueuebertService', () => {
       await service.pauseQueue(queue as never, { reason: 'Incident' });
 
       expect(queue.pause).not.toHaveBeenCalled();
-      expect(JSON.parse(store.get('bull:emails:pause-reason') ?? '{}')).toEqual(
-        {
-          reason: 'Incident',
-          pausedAt: '2026-09-19T12:00:00.000Z',
-          source: 'api',
-        },
-      );
+      expect(
+        JSON.parse(store.get('bull:emails:queuebert:pause') ?? '{}'),
+      ).toEqual({
+        reason: 'Incident',
+        pausedAt: '2026-09-19T12:00:00.000Z',
+        source: 'api',
+      });
     });
 
     it('accepts a bare string reason from older callers', async () => {
@@ -533,7 +528,7 @@ describe('QueuebertService', () => {
       await service.pauseQueue(queue as never, 'manual-pause');
 
       expect(
-        JSON.parse(store.get('bull:emails:pause-reason') ?? '{}'),
+        JSON.parse(store.get('bull:emails:queuebert:pause') ?? '{}'),
       ).toMatchObject({
         reason: 'manual-pause',
       });
@@ -558,7 +553,7 @@ describe('QueuebertService', () => {
         queues: ['a', 'b'],
       });
       expect(
-        JSON.parse(a.store.get('bull:a:pause-reason') ?? '{}').reason,
+        JSON.parse(a.store.get('bull:a:queuebert:pause') ?? '{}').reason,
       ).toBe('Maintenance');
 
       await service.resumeQueues(queues);
@@ -572,6 +567,7 @@ describe('QueuebertService', () => {
         'due',
         true,
         JSON.stringify({ until: '2026-09-19T12:00:00.000Z', source: 'api' }),
+        'custom',
       );
       const later = createPausableQueue(
         'later',
@@ -603,7 +599,7 @@ describe('QueuebertService', () => {
 
       expect(resumed).toEqual(['due']);
       expect(due.queue.resume).toHaveBeenCalledTimes(1);
-      expect(due.store.has('bull:due:pause-reason')).toBe(false);
+      expect(due.store.has('custom:due:pause-reason')).toBe(false);
       expect(later.queue.resume).not.toHaveBeenCalled();
       expect(open.queue.resume).not.toHaveBeenCalled();
       expect(running.queue.resume).not.toHaveBeenCalled();

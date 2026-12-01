@@ -11,11 +11,13 @@ import type { Job, Queue } from 'bullmq';
 
 import type { QueuebertIntegrationRegistry } from './integration-registry';
 import {
-  decodePauseNote,
-  encodePauseNote,
-  isPauseExpired,
-  pauseNoteKey,
-} from './pause-note';
+  clearQueuePause,
+  normalizePauseReason,
+  readQueuePause,
+  readWorkerPauses,
+  writeQueuePause,
+} from './pause';
+import { isPauseExpired } from './pause-note';
 import { isPresenceRedis, readWorkerPresence } from './worker-presence';
 import {
   QUEUEBERT_OPTIONS,
@@ -237,23 +239,12 @@ export class QueuebertService implements OnModuleInit, OnModuleDestroy {
   }
 
   /**
-   * Get the Redis key for storing pause reason
-   */
-  private getPauseReasonKey(queueName: string): string {
-    return pauseNoteKey(queueName);
-  }
-
-  /**
    * The note stored for a paused queue, or undefined when there is none or
    * it cannot be read. Never fails a stats request.
    */
   async getPauseInfo(queue: Queue): Promise<QueuePauseInfo | undefined> {
     try {
-      const client = await queue.client;
-      if (!client || typeof client.get !== 'function') return undefined;
-      return decodePauseNote(
-        await client.get(this.getPauseReasonKey(queue.name)),
-      );
+      return await readQueuePause(queue);
     } catch (error) {
       this.logger.warn(
         `Failed to read pause note for queue ${queue.name}: ${error}`,
@@ -266,21 +257,15 @@ export class QueuebertService implements OnModuleInit, OnModuleDestroy {
    * Store a pause note for a queue. A queue that was already paused keeps its
    * original `pausedAt`, so re-posting a pause only changes the note.
    */
-  private async writePauseNote(
+  private writePauseNote(
     queue: Queue,
     options: PauseOptions,
     wasPaused: boolean,
   ): Promise<QueuePauseInfo> {
-    const existing = wasPaused ? await this.getPauseInfo(queue) : undefined;
-    const info: QueuePauseInfo = {
-      reason: options.reason,
-      pausedAt: existing?.pausedAt ?? new Date().toISOString(),
+    return writeQueuePause(queue, options.reason, options.source ?? 'api', {
       until: options.until,
-      source: options.source ?? 'api',
-    };
-    const client = await queue.client;
-    await client.set(this.getPauseReasonKey(queue.name), encodePauseNote(info));
-    return info;
+      preservePausedAt: wasPaused,
+    });
   }
 
   private static describePause(info: QueuePauseInfo): string {
@@ -766,10 +751,16 @@ export class QueuebertService implements OnModuleInit, OnModuleDestroy {
     processor?: QueuebertProcessor,
     statsKey?: string,
   ): Promise<Omit<SingleQueueStats, 'redis'>> {
-    const [counts, paused, workers] = await Promise.all([
+    const [counts, paused, workers, workerPauses] = await Promise.all([
       this.getQueueCounts(queue),
       queue.isPaused(),
       this.getWorkerPresence(queue),
+      readWorkerPauses(queue).catch((error) => {
+        this.logger.warn(
+          `Failed to read worker pauses for queue ${queue.name}: ${error}`,
+        );
+        return [];
+      }),
     ]);
     const pause = paused ? await this.getPauseInfo(queue) : undefined;
 
@@ -837,7 +828,8 @@ export class QueuebertService implements OnModuleInit, OnModuleDestroy {
     return {
       name: statsKey ?? queue.name,
       paused,
-      ...(pause ? { pause } : {}),
+      ...(pause && { pause }),
+      ...(workerPauses.length > 0 && { workerPauses }),
       counts,
       jobMetrics: {
         duration: {
@@ -1292,11 +1284,16 @@ export class QueuebertService implements OnModuleInit, OnModuleDestroy {
   ): Promise<StatusResult> {
     const resolved =
       typeof options === 'string' ? { reason: options } : options;
+    const reason = normalizePauseReason(resolved.reason);
 
     const wasPaused = await queue.isPaused();
     if (!wasPaused) await queue.pause();
 
-    const info = await this.writePauseNote(queue, resolved, wasPaused);
+    const info = await this.writePauseNote(
+      queue,
+      { ...resolved, reason },
+      wasPaused,
+    );
 
     const displayName = statsKey ?? queue.name;
     this.logger.warn(
@@ -1320,8 +1317,7 @@ export class QueuebertService implements OnModuleInit, OnModuleDestroy {
   async resumeQueue(queue: Queue, statsKey?: string): Promise<StatusResult> {
     await queue.resume();
 
-    const client = await queue.client;
-    await client.del(this.getPauseReasonKey(queue.name));
+    await clearQueuePause(queue);
 
     const displayName = statsKey ?? queue.name;
     this.logger.log(`Queue ${displayName} resumed (pause reason cleared)`);
@@ -1345,12 +1341,13 @@ export class QueuebertService implements OnModuleInit, OnModuleDestroy {
   ): Promise<StatusResult> {
     const resolved =
       typeof options === 'string' ? { reason: options } : options;
+    const reason = normalizePauseReason(resolved.reason);
 
     const notes = await Promise.all(
       queuesWithKeys.map(async ({ queue }) => {
         const wasPaused = await queue.isPaused();
         if (!wasPaused) await queue.pause();
-        return this.writePauseNote(queue, resolved, wasPaused);
+        return this.writePauseNote(queue, { ...resolved, reason }, wasPaused);
       }),
     );
 
@@ -1362,7 +1359,7 @@ export class QueuebertService implements OnModuleInit, OnModuleDestroy {
 
     return {
       status: 'paused',
-      ...(resolved.reason ? { reason: resolved.reason } : {}),
+      ...(reason ? { reason } : {}),
       ...(resolved.until ? { until: resolved.until } : {}),
       queues: queueNames,
       timestamp: new Date().toISOString(),
@@ -1379,10 +1376,7 @@ export class QueuebertService implements OnModuleInit, OnModuleDestroy {
     await Promise.all(queuesWithKeys.map(({ queue }) => queue.resume()));
 
     await Promise.all(
-      queuesWithKeys.map(async ({ queue }) => {
-        const client = await queue.client;
-        return client.del(this.getPauseReasonKey(queue.name));
-      }),
+      queuesWithKeys.map(({ queue }) => clearQueuePause(queue)),
     );
 
     const queueNames = queuesWithKeys.map(({ statsKey }) => statsKey);
@@ -2009,8 +2003,7 @@ export class QueuebertService implements OnModuleInit, OnModuleDestroy {
     const resumeFor = async (queue: Queue) => {
       await queue.resume();
       try {
-        const client = await queue.client;
-        await client.del(this.getPauseReasonKey(queue.name));
+        await clearQueuePause(queue);
       } catch (error) {
         this.logger.warn(
           `Failed to clear migration pause note for queue ${queue.name}: ${error}`,

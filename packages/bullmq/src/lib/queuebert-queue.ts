@@ -1,4 +1,10 @@
 import { Queue, Job, JobsOptions } from 'bullmq';
+import {
+  clearQueuePause,
+  normalizePauseReason,
+  readQueuePause,
+  writeQueuePause,
+} from '@queuebert/nest';
 
 import type {
   QueuebertQueueOptions,
@@ -203,15 +209,24 @@ export class QueuebertQueue<T = unknown> implements QueuebertQueueInterface<T> {
   /**
    * Pause the queue
    */
-  async pause(): Promise<void> {
-    return this._queue.pause();
+  async pause(reason?: string): Promise<void> {
+    reason = normalizePauseReason(reason);
+    await this._queue.pause();
+    await writeQueuePause(this._queue, reason, 'queue');
   }
 
   /**
    * Resume the queue
    */
   async resume(): Promise<void> {
-    return this._queue.resume();
+    await this._queue.resume();
+    await clearQueuePause(this._queue);
+  }
+
+  async getPauseInfo() {
+    return (await this._queue.isPaused())
+      ? readQueuePause(this._queue)
+      : undefined;
   }
 
   /**

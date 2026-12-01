@@ -1,7 +1,9 @@
 import { Logger } from '@nestjs/common';
 import {
   classifyWorkerStop,
+  normalizePauseReason,
   WorkerPresence,
+  type WorkerPauseInfo,
   WorkerStopReason,
   type WorkerStopRecord,
 } from '@queuebert/nest';
@@ -44,6 +46,9 @@ export class QueuebertWorker<
 
   private _isRunning = false;
   private _isPaused = false;
+  private pauseInfo?: WorkerPauseInfo;
+  private pauseHeartbeat?: ReturnType<typeof setInterval>;
+  private pauseWrite: Promise<unknown> = Promise.resolve();
   private activeJobCount = 0;
 
   // Presence and stop reasons
@@ -185,6 +190,7 @@ export class QueuebertWorker<
       startedAt: this.startedAt.toISOString(),
       lastJobTime: this.lastJobTime?.toISOString() ?? null,
       isPaused: this._isPaused,
+      ...(this.pauseInfo && { pause: { ...this.pauseInfo } }),
       isRunning: this._isRunning,
     };
   }
@@ -214,9 +220,56 @@ export class QueuebertWorker<
   /**
    * Pause the worker
    */
-  async pause(doNotWaitActive?: boolean): Promise<void> {
+  async pause(doNotWaitActive?: boolean, reason?: string): Promise<void> {
+    reason = normalizePauseReason(reason);
     await this._worker.pause(doNotWaitActive);
     this._isPaused = true;
+    this.pauseInfo = {
+      workerId: this._worker.id,
+      ...(reason ? { reason } : {}),
+      pausedAt: this.pauseInfo?.pausedAt ?? new Date().toISOString(),
+      source: 'worker',
+    };
+    if (!this.pauseHeartbeat) {
+      this.pauseHeartbeat = setInterval(() => {
+        void this.publishPause().catch((error) =>
+          this.logger.error('Could not renew worker pause note', error),
+        );
+      }, 30_000);
+      this.pauseHeartbeat.unref();
+    }
+    await this.publishPause();
+  }
+
+  private publishPause(): Promise<unknown> {
+    this.pauseWrite = this.pauseWrite
+      .catch(() => undefined)
+      .then(async () => {
+        if (!this._isPaused || !this.pauseInfo) return;
+        const client = await this._worker.client;
+        const key = this._worker.toKey('queuebert:worker-pauses');
+        await client.hset(
+          key,
+          this._worker.id,
+          JSON.stringify({ ...this.pauseInfo, expiresAt: Date.now() + 90_000 }),
+        );
+        await client.pexpire(key, 90_000);
+      });
+    return this.pauseWrite;
+  }
+
+  private async clearPause(): Promise<void> {
+    if (this.pauseHeartbeat) clearInterval(this.pauseHeartbeat);
+    this.pauseHeartbeat = undefined;
+    await this.pauseWrite.catch(() => undefined);
+    if (this.pauseInfo) {
+      const client = await this._worker.client;
+      await client.hdel(
+        this._worker.toKey('queuebert:worker-pauses'),
+        this._worker.id,
+      );
+      this.pauseInfo = undefined;
+    }
   }
 
   /**
@@ -225,6 +278,7 @@ export class QueuebertWorker<
   async resume(): Promise<void> {
     await this._worker.resume();
     this._isPaused = false;
+    await this.clearPause();
   }
 
   /**
@@ -234,11 +288,18 @@ export class QueuebertWorker<
   async close(force?: boolean): Promise<void> {
     this.closeRequested = true;
     this._isRunning = false;
+    this._isPaused = false;
     this.statsCollector.destroy();
-    await this._worker.close(force);
-    await this.recordStop(
-      this.shuttingDown ? WorkerStopReason.Shutdown : WorkerStopReason.Closed,
-    );
+    try {
+      await this.clearPause();
+    } finally {
+      // BullMQ closes its own Redis connection before emitting 'closed'.
+      const record = await this.presence.recordStop(
+        this.shuttingDown ? WorkerStopReason.Shutdown : WorkerStopReason.Closed,
+      );
+      await this._worker.close(force);
+      if (record) await this.notifyStopped(record);
+    }
   }
 
   /**
@@ -465,8 +526,10 @@ export class QueuebertWorker<
    */
   private async recordStop(reason: WorkerStopReason): Promise<void> {
     const record = await this.presence.recordStop(reason);
-    if (!record) return;
+    if (record) await this.notifyStopped(record);
+  }
 
+  private async notifyStopped(record: WorkerStopRecord): Promise<void> {
     this._lastStop = record;
     this._isRunning = false;
 

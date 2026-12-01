@@ -54,6 +54,7 @@ describe('job inspection', () => {
   function createQueue(overrides: Record<string, unknown> = {}) {
     return {
       name: 'emails',
+      toKey: (suffix: string) => `bull:emails:${suffix}`,
       getWaiting: jest.fn().mockResolvedValue([]),
       getWaitingChildren: jest.fn().mockResolvedValue([]),
       getActive: jest.fn().mockResolvedValue([]),
@@ -1200,7 +1201,12 @@ describe('job inspection', () => {
         getCompletedCount: jest.fn().mockResolvedValue(0),
         getFailedCount: jest.fn().mockResolvedValue(0),
         getDelayedCount: jest.fn().mockResolvedValue(0),
-        client: Promise.resolve({ get: jest.fn().mockResolvedValue(stored) }),
+        client: Promise.resolve({
+          get: jest.fn(async (key: string) =>
+            key === 'bull:emails:pause-reason' ? stored : null,
+          ),
+          hgetall: jest.fn().mockResolvedValue({}),
+        }),
       });
     }
 
@@ -1231,7 +1237,7 @@ describe('job inspection', () => {
 
       const stats = await service.getSingleQueueStats(queue as never);
 
-      expect(stats.pause).toEqual({ reason: 'manual-pause' });
+      expect(stats.pause).toEqual({ reason: 'manual-pause', source: 'api' });
     });
 
     it('omits the note for a queue paused outside Queuebert', async () => {

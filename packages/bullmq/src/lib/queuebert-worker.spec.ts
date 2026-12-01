@@ -10,6 +10,13 @@ jest.spyOn(Logger.prototype, 'error').mockImplementation(mockLoggerError);
 // Mock bullmq Worker
 jest.mock('bullmq', () => {
   const mockWorker = {
+    id: 'worker-1',
+    toKey: (suffix: string) => `custom:test-queue:${suffix}`,
+    client: Promise.resolve({
+      hset: jest.fn(),
+      pexpire: jest.fn(),
+      hdel: jest.fn(),
+    }),
     pause: jest.fn().mockResolvedValue(undefined),
     resume: jest.fn().mockResolvedValue(undefined),
     close: jest.fn().mockResolvedValue(undefined),
@@ -139,6 +146,53 @@ describe('QueuebertWorker', () => {
   });
 
   describe('pause', () => {
+    it('persists a worker-scoped note and clears it on resume', async () => {
+      await worker.pause(false, '  Investigating  ');
+      const client = await mockBullMQWorker.client;
+      expect(client.hset).toHaveBeenCalledWith(
+        'custom:test-queue:queuebert:worker-pauses',
+        'worker-1',
+        expect.any(String),
+      );
+      const note = JSON.parse(client.hset.mock.calls.at(-1)[2]);
+      expect(note).toMatchObject({
+        workerId: 'worker-1',
+        reason: 'Investigating',
+        source: 'worker',
+      });
+      expect(note.expiresAt).toBeGreaterThan(Date.now());
+      expect(worker.getStats().pause?.reason).toBe('Investigating');
+      await worker.resume();
+      expect(client.hdel).toHaveBeenCalledWith(
+        'custom:test-queue:queuebert:worker-pauses',
+        'worker-1',
+      );
+      expect(worker.getStats().pause).toBeUndefined();
+    });
+
+    it('validates a note before changing worker state', async () => {
+      await expect(worker.pause(false, 'x'.repeat(201))).rejects.toThrow();
+      expect(mockBullMQWorker.pause).not.toHaveBeenCalled();
+      expect(worker.isPaused).toBe(false);
+    });
+
+    it('renews a paused worker lease and stops renewing after close', async () => {
+      jest.useFakeTimers();
+      try {
+        await worker.pause(true, 'Maintenance');
+        const client = await mockBullMQWorker.client;
+        const initial = client.hset.mock.calls.length;
+        await jest.advanceTimersByTimeAsync(30_000);
+        expect(client.hset.mock.calls.length).toBe(initial + 1);
+        await worker.close();
+        await jest.advanceTimersByTimeAsync(90_000);
+        expect(client.hset.mock.calls.length).toBe(initial + 1);
+        expect(client.hdel).toHaveBeenCalled();
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
     it('should pause the underlying worker', async () => {
       await worker.pause();
 

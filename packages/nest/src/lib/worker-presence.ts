@@ -346,6 +346,7 @@ export class WorkerPresence {
 
     await this.heartbeat();
 
+    if (!this.active) return;
     this.timer = setInterval(() => {
       void this.heartbeat();
     }, this.heartbeatIntervalMs);
@@ -357,7 +358,7 @@ export class WorkerPresence {
     if (!this.active) return;
 
     const client = await this.resolveClient();
-    if (!client) return;
+    if (!client || !this.active) return;
 
     const entry: WorkerPresenceEntry = {
       host: this.host,

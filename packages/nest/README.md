@@ -190,12 +190,20 @@ While a queue is paused, stats carry the note beside `paused`:
 }
 ```
 
-`source` is `api` for the endpoints and `migration` for the pauses a
-migration performs. A queue paused outside Queuebert reports `paused: true`
-with no note. Capabilities report `canPauseWithReason` when the endpoints
-take a body, and `canPauseUntil` when the module honours `until` by resuming
-the queue itself: it checks every 30 seconds when the `pause` endpoint is
-enabled.
+`source` is `api` for HTTP pauses, `queue` for the BullMQ wrapper, and
+`migration` for pauses initiated by migrations. Notes use the BullMQ queue's
+configured Redis connection and prefix. Queuebert can still read existing
+plain-text reasons and JSON notes. A queue paused outside Queuebert reports
+`paused: true` with no note, and pauses on individual workers appear separately
+in `workerPauses`.
+
+Capabilities report `canPauseWithReason` when the pause endpoint accepts notes
+and `canPauseUntil` when the module can resume queues automatically. The module
+checks for expired pauses every 30 seconds.
+
+Direct callers can pass a reason string or a `{ reason, until }` options object
+to `queuebertService.pauseQueue(queue, options)` or
+`pauseQueues(queuesWithKeys, options)`.
 
 ## Job Inspection
 

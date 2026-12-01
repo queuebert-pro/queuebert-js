@@ -215,6 +215,37 @@ describe('QueuebertController', () => {
   });
 
   describe('pauseAll', () => {
+    it('accepts a trimmed reason for all queues and individual queues', async () => {
+      await controller.pauseAll({ reason: '  Deploy  ' });
+      expect(queuebertService.pauseQueues).toHaveBeenLastCalledWith(
+        expect.any(Array),
+        { reason: 'Deploy', source: 'api' },
+      );
+      await controller.pauseQueue('test-queue', { reason: '  Maintenance  ' });
+      expect(queuebertService.pauseQueue).toHaveBeenLastCalledWith(
+        mockQueue,
+        { reason: 'Maintenance', source: 'api' },
+        'test-queue',
+      );
+    });
+
+    it.each([
+      [],
+      'note',
+      { reason: 42 },
+      { reason: 'x'.repeat(201) },
+      { until: 'tomorrow' },
+    ])('rejects invalid pause input before any mutation: %p', async (body) => {
+      await expect(controller.pauseAll(body)).rejects.toMatchObject({
+        status: 400,
+      });
+      await expect(
+        controller.pauseQueue('test-queue', body),
+      ).rejects.toMatchObject({ status: 400 });
+      expect(queuebertService.pauseQueues).not.toHaveBeenCalled();
+      expect(queuebertService.pauseQueue).not.toHaveBeenCalled();
+    });
+
     it('should pause all queues when endpoint is enabled', async () => {
       const expectedResult = { status: 'paused', timestamp: '' };
       (queuebertService.pauseQueues as jest.Mock).mockResolvedValue(

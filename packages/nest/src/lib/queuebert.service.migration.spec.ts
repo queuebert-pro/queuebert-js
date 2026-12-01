@@ -72,6 +72,7 @@ describe('QueuebertService migration and cache behavior', () => {
           ].join('\r\n'),
         ),
       get: jest.fn().mockResolvedValue(null),
+      hgetall: jest.fn().mockResolvedValue({}),
       set: jest.fn().mockResolvedValue('OK'),
       del: jest.fn().mockResolvedValue(1),
       eval: jest.fn().mockResolvedValue(1),
@@ -79,6 +80,7 @@ describe('QueuebertService migration and cache behavior', () => {
 
     return {
       name,
+      toKey: (suffix: string) => `bull:${name}:${suffix}`,
       client: Promise.resolve(redis),
       getWaitingCount: jest.fn().mockResolvedValue(2),
       getActiveCount: jest
@@ -354,9 +356,8 @@ describe('QueuebertService migration and cache behavior', () => {
       reason: 'maintenance',
       queues: ['primary'],
     });
-    // The note is a JSON document now; a bare string is still read back.
     expect(queue.__redis.set).toHaveBeenCalledWith(
-      'bull:emails:pause-reason',
+      'bull:emails:queuebert:pause',
       expect.stringContaining('"reason":"maintenance"'),
     );
 
@@ -384,11 +385,11 @@ describe('QueuebertService migration and cache behavior', () => {
     expect(emails.pause).toHaveBeenCalled();
     expect(reports.pause).toHaveBeenCalled();
     expect(emails.__redis.set).toHaveBeenCalledWith(
-      'bull:emails:pause-reason',
+      'bull:emails:queuebert:pause',
       expect.stringContaining('"reason":"deploy"'),
     );
     expect(reports.__redis.set).toHaveBeenCalledWith(
-      'bull:reports:pause-reason',
+      'bull:reports:queuebert:pause',
       expect.stringContaining('"reason":"deploy"'),
     );
 
