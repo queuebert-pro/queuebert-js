@@ -15,6 +15,10 @@ Requires Node.js 24, BullMQ 5, and NestJS 11 peer dependencies.
 npm install @queuebert/bullmq @queuebert/nest @nestjs/bullmq@11 @nestjs/common@11 @nestjs/core@11 bullmq@5
 ```
 
+To set up job processing, choose the [NestJS processor](#basequeueprocessor)
+or the [direct BullMQ wrappers](#direct-queue-and-worker-wrappers). To expose
+stats over HTTP, register the queue with [`@queuebert/nest`](https://www.queuebert.com/docs/node/nest).
+
 ## Exports
 
 - `QueuebertBullMQModule`
@@ -59,7 +63,8 @@ import { QueuebertBullMQModule } from '@queuebert/bullmq';
 export class AppModule {}
 ```
 
-Async configuration is also supported:
+For async configuration with Nest's `@nestjs/config` package, import
+`ConfigModule` and `ConfigService` from `@nestjs/config`.
 
 ```ts
 QueuebertBullMQModule.forRootAsync({
@@ -243,36 +248,44 @@ export class WorkerBootstrap implements OnModuleInit {
 ## Direct Queue and Worker Wrappers
 
 Use `QueuebertQueue` and `QueuebertWorker` directly outside NestJS when you want
-typed dispatch results and local stats collection.
+typed dispatch results and local stats collection. Run this example with Redis
+on `127.0.0.1:6379`. It queues one job, waits for the result, and closes the
+connections.
 
 ```ts
 import { QueuebertQueue, QueuebertWorker } from '@queuebert/bullmq';
+import { QueueEvents } from 'bullmq';
 
-const queue = new QueuebertQueue<{ email: string }>('emails', {
-  connection: {
-    host: 'localhost',
-    port: 6379,
-  },
+type Payload = { value: number };
+
+async function main() {
+  const name = 'queuebert-example';
+  const connection = { host: '127.0.0.1', port: 6379 };
+  const queue = new QueuebertQueue<Payload>(name, { connection });
+  const worker = new QueuebertWorker<Payload, number>(
+    name,
+    async (job) => job.data.value * 2,
+    { connection },
+  );
+  const events = new QueueEvents(name, { connection });
+
+  try {
+    await events.waitUntilReady();
+    const { jobId } = await queue.add('double', { value: 21 });
+    const job = await queue.getJob(jobId);
+    if (!job) throw new Error(`Job ${jobId} was not found`);
+
+    console.log(await job.waitUntilFinished(events, 5000)); // 42
+    console.log(worker.getStats().totalCompleted); // 1 for this worker
+  } finally {
+    await Promise.all([worker.close(), queue.close(), events.close()]);
+  }
+}
+
+main().catch((error) => {
+  console.error(error);
+  process.exitCode = 1;
 });
-
-const worker = new QueuebertWorker(
-  'emails',
-  async (job) => {
-    await sendEmail(job.data.email);
-  },
-  {
-    connection: {
-      host: 'localhost',
-      port: 6379,
-    },
-  },
-);
-
-await queue.add('welcome', {
-  email: 'person@example.com',
-});
-
-console.log(worker.getStats());
 ```
 
 ## Pause notes

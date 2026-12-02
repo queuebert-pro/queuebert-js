@@ -29,46 +29,65 @@ migration configuration:
 npm install ioredis@5
 ```
 
-## Basic Usage
+## Quick start
+
+Run Redis on `127.0.0.1:6379` and use this root module in a local NestJS app.
+In an existing app, reuse its BullMQ connection and queue registration and add
+`QueuebertModule.forRoot()`.
 
 ```ts
 import { BullModule } from '@nestjs/bullmq';
 import { Module } from '@nestjs/common';
 import { QueuebertModule } from '@queuebert/nest';
 
-import { EmailProcessor } from './email.processor';
-
 @Module({
   imports: [
     BullModule.forRoot({
       connection: {
-        host: 'localhost',
+        host: '127.0.0.1',
         port: 6379,
       },
     }),
-    BullModule.registerQueue({
-      name: 'emails',
-    }),
+    BullModule.registerQueue({ name: 'emails' }),
     QueuebertModule.forRoot({
       path: 'admin/queue',
-      queues: [
-        {
-          name: 'emails',
-          processor: EmailProcessor,
-        },
-      ],
+      queues: [{ name: 'emails' }],
+      endpoints: ['metrics'],
     }),
   ],
-  providers: [EmailProcessor],
 })
 export class AppModule {}
 ```
 
-The default API path above exposes endpoints under `/admin/queue`.
+Start the app and verify that the stats response contains `queues.emails`.
+Adjust the port and any NestJS global prefix to match your app.
+
+```sh
+curl --fail --silent --show-error http://127.0.0.1:3000/admin/queue/stats
+```
+
+Apply your app's authentication and authorization before deploying the
+endpoint. [Nest guards](#auth)
+
+For routes and response shapes, see the [HTTP API reference](https://www.queuebert.com/docs/node/http-api).
+
+## Endpoint defaults
+
+| Feature                         | Default | Configuration                                                          |
+| ------------------------------- | ------- | ---------------------------------------------------------------------- |
+| All queues or one queue's stats | Enabled | `GET /stats` or `GET /:queueName/stats` under the configured base path |
+| Detailed queue metrics          | Enabled | Include `metrics` when supplying a custom `endpoints` list             |
+| Per-job inspection              | Opt-in  | Include `jobs` in `endpoints`                                          |
+| Job retry and removal           | Opt-in  | Include `retry` or `remove` in `endpoints`                             |
+| Queue controls and migrations   | Opt-in  | See [Endpoint Controls](#endpoint-controls)                            |
+
+Queue routes use the configured `statsKey` when present and the BullMQ queue
+name otherwise.
 
 ## Processor Stats
 
-Processors can expose Queuebert metrics by implementing `QueuebertProcessor`.
+Register your processor as a Nest provider and set `processor` in its queue
+configuration to include processor stats. The class implements `QueuebertProcessor`.
 The `@queuebert/bullmq` package includes `BaseQueueProcessor`, which implements
 this interface for common NestJS BullMQ processors.
 

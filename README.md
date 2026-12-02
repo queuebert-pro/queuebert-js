@@ -17,25 +17,32 @@ worker statistics, or record queue metrics with OpenTelemetry.
 Each package README lists the install command and peer dependencies for that
 integration. The packages support Node.js 24.
 
-## Package Layout
+## First integration
 
-```txt
-packages/
-  nest/      # @queuebert/nest
-  bullmq/    # @queuebert/bullmq
-  otel/      # @queuebert/otel and @queuebert/otel/nest
-```
+1. [Install `@queuebert/nest` and its peer dependencies](packages/nest/README.md#installation).
+2. Register an existing BullMQ queue with `QueuebertModule` in your NestJS app.
+3. Verify that `GET /admin/queue/stats` lists the queue. Apply your app's
+   authentication and authorization before deploying the endpoint.
+4. Add `@queuebert/bullmq` for processor and worker stats, or `@queuebert/otel`
+   when you want to send queue metrics to your OpenTelemetry provider.
 
-`@queuebert/nest` no longer contains nested integration subpackages. Use the
-top-level integration packages directly:
+For request and response shapes, see the [HTTP API reference](https://www.queuebert.com/docs/node/http-api).
 
-```ts
-import { QueuebertModule } from '@queuebert/nest';
-import { BaseQueueProcessor, QueuebertBullMQModule } from '@queuebert/bullmq';
-import { QueuebertOTelModule } from '@queuebert/otel/nest';
-```
+## Public imports
+
+| Import path            | Main exports                                                                       |
+| ---------------------- | ---------------------------------------------------------------------------------- |
+| `@queuebert/nest`      | `QueuebertModule`, `QueuebertService`, `QueuebertProcessor` type                   |
+| `@queuebert/bullmq`    | `BaseQueueProcessor`, `QueuebertBullMQModule`, `QueuebertQueue`, `QueuebertWorker` |
+| `@queuebert/otel`      | `MetricsRegistry`, `METRIC_NAMES`, `createResourceAttributes`                      |
+| `@queuebert/otel/nest` | `QueuebertOTelModule`, `QueuebertOTelService`                                      |
+
+Match API examples to the README bundled with the installed package version.
 
 ## Development
+
+The workspace packages live in `packages/nest`, `packages/bullmq`, and
+`packages/otel`.
 
 Use Node.js 24.18.0 (the repository includes `.nvmrc` and `.node-version`)
 with pnpm 11.24.0.

@@ -24,9 +24,10 @@ Install the Nest peers when using the Nest integration:
 npm install @queuebert/otel @queuebert/nest @nestjs/bullmq@11 @nestjs/common@11 @nestjs/core@11 bullmq@5 '@opentelemetry/api@^1.9.0'
 ```
 
-Configure your OpenTelemetry SDK before importing application code, then pass
-its meter to Queuebert. The global API meter is also used automatically when a
-meter is not supplied.
+Start your OpenTelemetry SDK before loading application code and pass a
+`Meter` to `MetricsRegistry` to record metrics through your provider. A registry
+created without a meter provides in-process snapshots. The NestJS module
+uses the global OpenTelemetry API by default.
 
 ## Framework-agnostic usage
 
@@ -58,10 +59,13 @@ registry.updateQueueCounts('emails', {
 });
 
 const snapshot = registry.getSnapshot();
-const queuebertStats = registry.transformToQueuebertStats('emails');
+console.log(snapshot.queues['emails']?.duration.count); // 2 recorded durations
+registry.destroy();
 ```
 
-Call `registry.destroy()` during shutdown to unregister observable callbacks.
+Use `registry.transformToQueuebertStats('emails')` to convert the metrics to
+Queuebert processor stats. In a long-running process, call `registry.destroy()`
+during shutdown to unregister observable callbacks.
 
 ## NestJS module
 
