@@ -1,6 +1,6 @@
 {
   "name": "@queuebert/nest",
-  "version": "0.0.1",
+  "version": "0.1.0",
   "description": "NestJS HTTP API for BullMQ queue monitoring and management, with queue stats, job inspection and retries, pause controls, and Redis migrations.",
   "license": "MIT",
   "homepage": "https://www.queuebert.com/docs/node/nest",

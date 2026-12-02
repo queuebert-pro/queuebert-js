@@ -1,6 +1,6 @@
 {
   "name": "@queuebert/bullmq",
-  "version": "0.0.1",
+  "version": "0.1.0",
   "description": "BullMQ queue and worker helpers for Node.js and NestJS, with job duration and throughput stats, lifecycle hooks, and Redis-backed pause notes.",
   "license": "MIT",
   "homepage": "https://www.queuebert.com/docs/node/bullmq",
@@ -76,7 +76,7 @@
     "@nestjs/bullmq": ">=11.0.0 <12.0.0",
     "@nestjs/common": ">=11.0.0 <12.0.0",
     "@nestjs/core": ">=11.0.0 <12.0.0",
-    "@queuebert/nest": ">=0.0.1 <0.1.0",
+    "@queuebert/nest": "0.1.0",
     "bullmq": ">=5.0.0 <6.0.0"
   }
 }

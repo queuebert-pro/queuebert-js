@@ -1,6 +1,6 @@
 {
   "name": "@queuebert/otel",
-  "version": "0.0.1",
+  "version": "0.1.0",
   "description": "OpenTelemetry metrics for BullMQ background jobs, including job counters, duration histograms, and queue gauges, with an optional NestJS module.",
   "license": "MIT",
   "homepage": "https://www.queuebert.com/docs/node/opentelemetry",
@@ -81,7 +81,7 @@
   "peerDependencies": {
     "@nestjs/common": ">=11.0.0 <12.0.0",
     "@opentelemetry/api": ">=1.9.0 <2.0.0",
-    "@queuebert/nest": ">=0.0.1 <0.1.0"
+    "@queuebert/nest": "0.1.0"
   },
   "peerDependenciesMeta": {
     "@nestjs/common": {
