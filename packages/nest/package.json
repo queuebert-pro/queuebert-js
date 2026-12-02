@@ -1,8 +1,9 @@
 {
   "name": "@queuebert/nest",
   "version": "0.0.1",
-  "description": "NestJS module for Queuebert-compatible BullMQ queue monitoring and management APIs.",
+  "description": "NestJS HTTP API for BullMQ queue monitoring and management, with queue stats, job inspection and retries, pause controls, and Redis migrations.",
   "license": "MIT",
+  "homepage": "https://www.queuebert.com/docs/node/nest",
   "engines": {
     "node": ">=24.0.0 <25"
   },
@@ -29,14 +30,22 @@
   "keywords": [
     "bullmq",
     "nestjs",
+    "redis",
     "queue",
-    "monitoring",
+    "job-queue",
+    "background-jobs",
+    "queue-monitoring",
+    "queue-management",
+    "job-retries",
     "queuebert"
   ],
   "repository": {
     "type": "git",
     "url": "git+https://github.com/queuebert-pro/queuebert-js.git",
     "directory": "packages/nest"
+  },
+  "bugs": {
+    "url": "https://github.com/queuebert-pro/queuebert-js/issues"
   },
   "publishConfig": {
     "access": "public",

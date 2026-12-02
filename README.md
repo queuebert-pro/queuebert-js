@@ -1,45 +1,48 @@
 # Queuebert JS
 
-Queuebert JS is the TypeScript package workspace for exposing BullMQ queue
-operations, queue statistics, migration controls, and OpenTelemetry helpers to
-Queuebert clients.
+Queuebert JS provides TypeScript packages for monitoring and managing BullMQ
+background jobs. Expose a queue management API from NestJS, track job and
+worker statistics, or record queue metrics with OpenTelemetry.
+
+[Get started with the Queuebert Node.js Quick Start.](https://www.queuebert.com/docs/node/quick-start)
 
 ## Packages
 
-| Package             | Purpose                                                                                                |
-| ------------------- | ------------------------------------------------------------------------------------------------------ |
-| `@queuebert/nest`   | NestJS module that exposes Queuebert queue APIs for existing BullMQ queues.                            |
-| `@queuebert/bullmq` | BullMQ queue, worker, processor, and stats helpers for applications that want Queuebert-aware workers. |
-| `@queuebert/otel`   | Framework-agnostic OpenTelemetry helpers plus the `@queuebert/otel/nest` NestJS module.                |
+| Package                                          | Use it to                                                                             | Guide                                                              |
+| ------------------------------------------------ | ------------------------------------------------------------------------------------- | ------------------------------------------------------------------ |
+| [`@queuebert/nest`](packages/nest/README.md)     | Expose queue stats and opt-in job controls for existing BullMQ queues in NestJS.      | [NestJS integration](https://www.queuebert.com/docs/node/nest)     |
+| [`@queuebert/bullmq`](packages/bullmq/README.md) | Track job and worker activity with BullMQ wrappers and a NestJS processor base class. | [BullMQ helpers](https://www.queuebert.com/docs/node/bullmq)       |
+| [`@queuebert/otel`](packages/otel/README.md)     | Record job counters, duration histograms, and queue gauges with OpenTelemetry.        | [OpenTelemetry](https://www.queuebert.com/docs/node/opentelemetry) |
 
-The packages are intentionally separate npm packages. Install only the pieces
-your service needs.
+Each package README lists the install command and peer dependencies for that
+integration. The packages support Node.js 24.
 
-```sh
-pnpm add @queuebert/nest
-pnpm add @queuebert/bullmq
-pnpm add @queuebert/otel
-```
+## First integration
 
-## Package Layout
+1. [Install `@queuebert/nest` and its peer dependencies](packages/nest/README.md#installation).
+2. Register an existing BullMQ queue with `QueuebertModule` in your NestJS app.
+3. Verify that `GET /admin/queue/stats` lists the queue. Apply your app's
+   authentication and authorization before deploying the endpoint.
+4. Add `@queuebert/bullmq` for processor and worker stats, or `@queuebert/otel`
+   when you want to send queue metrics to your OpenTelemetry provider.
 
-```txt
-packages/
-  nest/      # @queuebert/nest
-  bullmq/    # @queuebert/bullmq
-  otel/      # @queuebert/otel and @queuebert/otel/nest
-```
+For request and response shapes, see the [HTTP API reference](https://www.queuebert.com/docs/node/http-api).
 
-`@queuebert/nest` no longer contains nested integration subpackages. Use the
-top-level integration packages directly:
+## Public imports
 
-```ts
-import { QueuebertModule } from '@queuebert/nest';
-import { BaseQueueProcessor, QueuebertBullMQModule } from '@queuebert/bullmq';
-import { QueuebertOTelModule } from '@queuebert/otel/nest';
-```
+| Import path            | Main exports                                                                       |
+| ---------------------- | ---------------------------------------------------------------------------------- |
+| `@queuebert/nest`      | `QueuebertModule`, `QueuebertService`, `QueuebertProcessor` type                   |
+| `@queuebert/bullmq`    | `BaseQueueProcessor`, `QueuebertBullMQModule`, `QueuebertQueue`, `QueuebertWorker` |
+| `@queuebert/otel`      | `MetricsRegistry`, `METRIC_NAMES`, `createResourceAttributes`                      |
+| `@queuebert/otel/nest` | `QueuebertOTelModule`, `QueuebertOTelService`                                      |
+
+Match API examples to the README bundled with the installed package version.
 
 ## Development
+
+The workspace packages live in `packages/nest`, `packages/bullmq`, and
+`packages/otel`.
 
 Use Node.js 24.18.0 (the repository includes `.nvmrc` and `.node-version`)
 with pnpm 11.24.0.

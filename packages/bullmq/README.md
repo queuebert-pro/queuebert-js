@@ -1,39 +1,23 @@
 # @queuebert/bullmq
 
-BullMQ helpers for Queuebert-aware NestJS applications.
+Collect stats from BullMQ background jobs with `QueuebertQueue` and
+`QueuebertWorker`, or extend `BaseQueueProcessor` in NestJS. Track job
+duration, throughput, completions, and failures. Use lifecycle hooks to react
+to job outcomes and Redis-backed pause notes to explain why work stopped.
 
-This package provides wrappers and base classes for collecting Queuebert stats
-from BullMQ queues and workers without putting the integration inside
-`@queuebert/nest`.
-
-## Pause notes
-
-```ts
-await queue.pause('Deploying API v2.3'); // queue-wide
-const note = await queue.getPauseInfo();
-await queue.resume(); // clears the queue note
-
-await worker.pause(false, 'Inspecting an active job'); // only this worker
-await service.pauseWorker('emails', false, 'Waiting for credentials');
-await worker.resume(); // clears only this worker's note
-```
-
-Notes are optional, trimmed, and limited to 200 characters. Existing boolean
-`worker.pause(doNotWaitActive)` calls still work. Queue notes use the same
-Redis schema as `@queuebert/nest`. Worker notes are keyed by BullMQ worker ID,
-renewed every 30 seconds, expire from reporting after 90 seconds without a
-heartbeat, and are removed on resume/close. Monitoring stats expose them as
-`workerPauses[]`, separately from `paused` and `pause` (queue-wide state).
-Pausing one worker never changes the queue-wide paused flag. Worker notes
-describe a live worker pause, not a persistent instruction to pause a restarted
-worker. Calls made directly on the underlying BullMQ objects bypass this note
-lifecycle. Do not include secrets in operational notes.
+[Read the BullMQ helpers guide.](https://www.queuebert.com/docs/node/bullmq)
 
 ## Installation
 
+Requires Node.js 24, BullMQ 5, and NestJS 11 peer dependencies.
+
 ```sh
-pnpm add @queuebert/bullmq @queuebert/nest @nestjs/bullmq @nestjs/common @nestjs/core bullmq
+npm install @queuebert/bullmq @queuebert/nest @nestjs/bullmq@11 @nestjs/common@11 @nestjs/core@11 bullmq@5
 ```
+
+To set up job processing, choose the [NestJS processor](#basequeueprocessor)
+or the [direct BullMQ wrappers](#direct-queue-and-worker-wrappers). To expose
+stats over HTTP, register the queue with [`@queuebert/nest`](https://www.queuebert.com/docs/node/nest).
 
 ## Exports
 
@@ -79,7 +63,8 @@ import { QueuebertBullMQModule } from '@queuebert/bullmq';
 export class AppModule {}
 ```
 
-Async configuration is also supported:
+For async configuration with Nest's `@nestjs/config` package, import
+`ConfigModule` and `ConfigService` from `@nestjs/config`.
 
 ```ts
 QueuebertBullMQModule.forRootAsync({
@@ -263,37 +248,68 @@ export class WorkerBootstrap implements OnModuleInit {
 ## Direct Queue and Worker Wrappers
 
 Use `QueuebertQueue` and `QueuebertWorker` directly outside NestJS when you want
-typed dispatch results and local stats collection.
+typed dispatch results and local stats collection. Run this example with Redis
+on `127.0.0.1:6379`. It queues one job, waits for the result, and closes the
+connections.
 
 ```ts
 import { QueuebertQueue, QueuebertWorker } from '@queuebert/bullmq';
+import { QueueEvents } from 'bullmq';
 
-const queue = new QueuebertQueue<{ email: string }>('emails', {
-  connection: {
-    host: 'localhost',
-    port: 6379,
-  },
+type Payload = { value: number };
+
+async function main() {
+  const name = 'queuebert-example';
+  const connection = { host: '127.0.0.1', port: 6379 };
+  const queue = new QueuebertQueue<Payload>(name, { connection });
+  const worker = new QueuebertWorker<Payload, number>(
+    name,
+    async (job) => job.data.value * 2,
+    { connection },
+  );
+  const events = new QueueEvents(name, { connection });
+
+  try {
+    await events.waitUntilReady();
+    const { jobId } = await queue.add('double', { value: 21 });
+    const job = await queue.getJob(jobId);
+    if (!job) throw new Error(`Job ${jobId} was not found`);
+
+    console.log(await job.waitUntilFinished(events, 5000)); // 42
+    console.log(worker.getStats().totalCompleted); // 1 for this worker
+  } finally {
+    await Promise.all([worker.close(), queue.close(), events.close()]);
+  }
+}
+
+main().catch((error) => {
+  console.error(error);
+  process.exitCode = 1;
 });
-
-const worker = new QueuebertWorker(
-  'emails',
-  async (job) => {
-    await sendEmail(job.data.email);
-  },
-  {
-    connection: {
-      host: 'localhost',
-      port: 6379,
-    },
-  },
-);
-
-await queue.add('welcome', {
-  email: 'person@example.com',
-});
-
-console.log(worker.getStats());
 ```
+
+## Pause notes
+
+```ts
+await queue.pause('Deploying API v2.3'); // queue-wide
+const note = await queue.getPauseInfo();
+await queue.resume(); // clears the queue note
+
+await worker.pause(false, 'Inspecting an active job'); // only this worker
+await service.pauseWorker('emails', false, 'Waiting for credentials');
+await worker.resume(); // clears only this worker's note
+```
+
+Notes are optional, trimmed, and limited to 200 characters. Existing boolean
+`worker.pause(doNotWaitActive)` calls still work. Queue notes use the same
+Redis schema as `@queuebert/nest`. Worker notes are keyed by BullMQ worker ID,
+renewed every 30 seconds, expire from reporting after 90 seconds without a
+heartbeat, and are removed on resume/close. Monitoring stats expose them as
+`workerPauses[]`, separately from `paused` and `pause` (queue-wide state).
+Pausing one worker never changes the queue-wide paused flag. Worker notes
+describe a live worker pause, not a persistent instruction to pause a restarted
+worker. Calls made directly on the underlying BullMQ objects bypass this note
+lifecycle. Do not include secrets in operational notes.
 
 ## Import Path
 
