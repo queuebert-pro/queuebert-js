@@ -133,3 +133,14 @@ Each package cleans and rebuilds its own `dist` directory during `prepack`, then
 publishes only `dist`, `README.md`, `LICENSE`, `CHANGELOG.md`, and
 `package.json`. Publish from a clean, reviewed commit after CI and the production
 dependency audit pass.
+
+Run Nx Release from an up-to-date `main` to apply the pending version plans.
+
+```sh
+pnpm exec nx release --dry-run --skip-publish
+pnpm exec nx release --skip-publish
+```
+
+Nx creates a release commit and a matching `vX.Y.Z` tag. Push the release
+commit to `main` before pushing its tag. The tag starts the npm publish workflow,
+which checks all three package versions before publishing.
